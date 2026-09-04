@@ -18,6 +18,12 @@ the rest of the API surface is under discussion.
   extension API, so they work from every injection point: `ctx.ui.custom()`,
   `setWidget()`, `setFooter()`, `setEditorComponent()`, `renderCall`/`renderResult`,
   and message/entry renderers.
+- **Mechanics, not policies.** Widgets own interaction mechanics and visual
+  semantics (tones, slots, key handling) — never domain vocabulary. A widget
+  returns *your* values for *your* rows; it will never ship hardcoded
+  approve/reject choices, tool shapes, or flow opinions. If a prompt needs
+  "approve for session", that's two rows with two values, composed by the
+  extension developer.
 
 ## Design contract
 
