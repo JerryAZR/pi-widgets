@@ -31,7 +31,8 @@ export type SelectResult<T extends string = string> =
       /** The selection. Always present. */
       value: T;
       /** Row position in the input items — the authoritative identity of the
-       *  picked entry. Disambiguates duplicate values. */
+       *  picked entry. Disambiguates duplicate values. 0-based, while the UI
+       *  displays 1-based numbers (displayed N = index N-1 = quick key N). */
       index: number;
       /** Custom text attached via Tab. Separate field; absent unless provided. */
       annotation?: string;

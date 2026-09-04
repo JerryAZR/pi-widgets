@@ -232,8 +232,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   });
 
   // single-select: Down in annotate exits and moves cursor; Enter in list
-  // picks the moved-to row AND carries the visible draft (everything visible
-  // is the answer)
+  // picks the moved-to row. The note was scoped to the entry highlighted when
+  // typing ("note on '<label>'"), so it does not follow the cursor.
   g = make(items);
   g.dialog.handleInput("\t");
   g.dialog.handleInput("x");
@@ -243,7 +243,6 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     kind: "choice",
     value: "staging",
     index: 1,
-    annotation: "x",
   });
 
   // --- the note is a toggleable row ---
@@ -261,39 +260,6 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     kind: "choice",
     values: [],
     indexes: [],
-  });
-
-  // single: note row reachable by arrows; Enter opens it; draft submits with
-  // the last highlighted entry
-  g = make(items);
-  g.dialog.handleInput("\x1b[B"); // -> staging
-  g.dialog.handleInput("\x1b[B"); // -> note row
-  g.dialog.handleInput("\r"); // open note (focus)
-  g.dialog.handleInput("y");
-  g.dialog.handleInput("\x1b[A"); // exit note, cursor -> staging
-  g.dialog.handleInput("\r");
-  assert("19 single note row via arrows", g.getResult(), {
-    kind: "choice",
-    value: "staging",
-    index: 1,
-    annotation: "y",
-  });
-
-  // single: discard note via space on the note row
-  g = make(items);
-  g.dialog.handleInput("\x1b[B");
-  g.dialog.handleInput("\x1b[B"); // -> note row
-  g.dialog.handleInput("\r"); // open note
-  g.dialog.handleInput("y");
-  g.dialog.handleInput("\x1b[A"); // exit, cursor -> staging
-  g.dialog.handleInput("\x1b[B"); // -> note row
-  g.dialog.handleInput(" "); // off: discards
-  g.dialog.handleInput("\x1b[A"); // -> staging
-  g.dialog.handleInput("\r");
-  assert("20 single note discard", g.getResult(), {
-    kind: "choice",
-    value: "staging",
-    index: 1,
   });
 
   console.log("\nall smoke tests passed");

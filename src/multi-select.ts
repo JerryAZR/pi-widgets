@@ -328,6 +328,10 @@ class MultiList<T extends string> implements Component {
     const total = this.maxRow + 1;
     if (total === 0) return [truncateToWidth(this.theme.fg("dim", "No options"), width)];
 
+    // Rows are numbered 1-based (matching the 1-9 quick keys); result.index
+    // stays 0-based (displayed N = index N-1).
+    const numWidth = String(total).length;
+
     // Keep the cursor inside a maxVisible-sized window.
     const start = Math.max(0, Math.min(this.cursor - Math.floor(this.maxVisible / 2), total - this.maxVisible));
     const end = Math.min(start + this.maxVisible, total);
@@ -336,10 +340,11 @@ class MultiList<T extends string> implements Component {
     for (let i = start; i < end; i++) {
       const isCursor = i === this.cursor;
       const pointer = isCursor ? this.theme.fg("accent", "❯ ") : "  ";
+      const num = `${String(i + 1).padStart(numWidth)}.`;
 
       if (this.hasNote && i === this.items.length) {
         const marker = this.noteOn() ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
-        let line = `${pointer}${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
+        let line = `${pointer}${num} ${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
         if (isCursor) line = this.theme.bg("selectedBg", line);
         lines.push(truncateToWidth(line, width));
         continue;
@@ -349,7 +354,7 @@ class MultiList<T extends string> implements Component {
       const isSelected = this.selected.has(i);
       const marker = isSelected ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
       const label = item.tone === "danger" ? this.theme.fg("error", item.label) : item.label;
-      let line = `${pointer}${marker} ${label}`;
+      let line = `${pointer}${num} ${marker} ${label}`;
       if (isCursor) line = this.theme.bg("selectedBg", line);
       lines.push(truncateToWidth(line, width));
 

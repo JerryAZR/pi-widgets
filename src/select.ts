@@ -1,15 +1,7 @@
 /**
  * The select dialog: pick one entry, optionally attaching a custom note via
- * the note row (Claude Code-style annotate). Tier 1 entry point is the
- * `select()` promise helper; `SelectDialog` is the Tier 2 component.
- *
- * Note model — "everything visible is the answer": with `annotate: true` the
- * dialog grows a final `[ ] Add note` row. Enter on it (or Tab) opens the
- * input; space on it toggles it (off discards the text entirely); the typed
- * text stays visible while the note is on. Enter anywhere submits the current
- * visible state — the highlighted entry plus the note, if on and non-empty.
- * Quick keys 1-9 select the first nine rows (list mode only; digits typed in
- * the note are always text).
+ * Tab (Claude Code-style). Tier 1 entry point is the `select()` promise helper;
+ * `SelectDialog` is the Tier 2 component for custom compositions.
  */
 import {
   Container,
@@ -28,14 +20,12 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
-import { DialogFrame, NoteRow } from "./dialog-frame.js";
+import { DialogFrame } from "./dialog-frame.js";
 import type { SelectEntry, SelectItem, SelectOptions, SelectResult, WidgetsUI } from "./types.js";
 
 type Mode = "list" | "annotate";
 
 const HINT_SEPARATOR = " · ";
-const NOTE_OFF_LABEL = "[ ] Add note";
-const NOTE_ON_LABEL = "[x] Add note";
 
 /** Render-time-styled informational line (theme-switch safe by construction). */
 class NoticeLine implements Component {
@@ -87,17 +77,10 @@ export class SelectDialog<T extends string = string> extends Container implement
   private readonly selectList: SelectList;
   private readonly input = new Input();
   private readonly frame: DialogFrame;
-  private readonly noteRow: NoteRow | undefined;
-  private readonly internalItems: SelectItem[];
-  /** Row index of the note row inside internalItems; -1 when annotate is off. */
-  private readonly noteIdx: number;
-  private noteOn = false;
   private settled = false;
   private _focused = false;
   /** Row the SelectList cursor is on (tracked; SelectList exposes only the item). */
   private cursorRow = 0;
-  /** Last highlighted real (non-note) row — the annotation attaches here. */
-  private lastItemRow = 0;
 
   constructor(config: SelectDialogConfig<T>) {
     super();
@@ -105,31 +88,12 @@ export class SelectDialog<T extends string = string> extends Container implement
 
     // SelectList identifies rows by `value`, which cannot disambiguate caller
     // items with duplicate values. Pass a parallel array keyed by row number
-    // and map back on finish, so row identity is exact by construction. With
-    // annotate enabled, a synthetic note row is appended as the last row.
-    this.internalItems = config.items.map((item, index) => ({ ...item, value: String(index) }));
-    this.noteIdx = config.annotate === true ? config.items.length : -1;
-    if (this.noteIdx >= 0) {
-      this.internalItems.push({ value: String(this.noteIdx), label: NOTE_OFF_LABEL });
-    }
-
+    // and map back on finish, so row identity is exact by construction.
+    const internalItems = config.items.map((item, index) => ({ ...item, value: String(index) }));
     this.selectList = new SelectList(
-      this.internalItems,
-      Math.min(this.internalItems.length, config.maxVisible ?? 10),
+      internalItems,
+      Math.min(config.items.length, config.maxVisible ?? 10),
       makeSelectListTheme(config.theme),
-      // Per-item tone: truncatePrimary receives the item and produces the
-      // primary cell, so it is the one hook where a row-specific color can be
-      // applied. Styling at selection stays intact: theme.selectedText wraps
-      // the whole row afterwards, and each theme.fg emits its own SGR, so the
-      // inner error tone wins for the label text.
-      {
-        truncatePrimary: (ctx) => {
-          // ctx.item is upstream's SelectItem; our items carry the tone field.
-          const label =
-            (ctx.item as SelectItem).tone === "danger" ? config.theme.fg("error", ctx.text) : ctx.text;
-          return truncateToWidth(label, ctx.maxWidth, "…");
-        },
-      },
     );
     const initialIndex = config.initialValue
       ? config.items.findIndex((item) => item.value === config.initialValue)
@@ -138,45 +102,30 @@ export class SelectDialog<T extends string = string> extends Container implement
       this.selectList.setSelectedIndex(initialIndex);
       this.cursorRow = initialIndex;
     }
-    this.lastItemRow = this.cursorRow;
     this.selectList.onSelectionChange = (item) => {
       this.cursorRow = Number(item.value); // internal items are row-number-keyed
-      if (this.noteIdx === -1 || this.cursorRow < this.noteIdx) this.lastItemRow = this.cursorRow;
     };
 
-    if (this.noteIdx >= 0) {
-      this.noteRow = new NoteRow(
-        () => {
-          const selected = this.selectList.getSelectedItem();
-          return selected !== null && Number(selected.value) === this.noteIdx
-            ? "note — enter submits it with the highlighted entry"
-            : "note (applies to the highlighted entry)";
-        },
-        config.theme,
-        this.input,
-      );
-    }
-
+    // Per-item tone: truncatePrimary receives the item and produces the primary
+    // cell, so it is the one hook where a row-specific color can be applied.
+    // Styling at selection stays intact: theme.selectedText wraps the whole row
+    // afterwards, and each theme.fg emits its own SGR, so the inner error tone
+    // wins for the label text.
     const content = this.buildContent();
 
-    this.selectList.onSelect = (item) => {
-      const row = Number(item.value);
-      if (row === this.noteIdx) this.enterNote();
-      else this.finish(row, this.draftAnnotation());
-    };
+    this.selectList.onSelect = (item) => this.finish(Number(item.value), undefined);
     this.selectList.onCancel = () => this.cancel();
 
-    // Input keeps its state while the note is on, so typed text survives
-    // navigating away and coming back.
+    // Input keeps its state across mode switches, so typed notes survive
+    // Tab-away / Tab-back.
     this.input.onEscape = () => this.backToList();
-    this.input.onSubmit = () => this.finish(this.lastItemRow, this.draftAnnotation());
+    this.input.onSubmit = () => this.submitAnnotation();
 
     this.frame = new DialogFrame({
       title: config.title,
       theme: config.theme,
       content,
       hints: () => this.hints(),
-      extra: this.noteRow !== undefined && this.noteOn ? this.noteRow : undefined,
       tui: config.tui,
       timeoutMs: config.timeoutMs,
       onTimeout: () => this.cancel(),
@@ -199,12 +148,14 @@ export class SelectDialog<T extends string = string> extends Container implement
       if (matchesKey(data, Key.down)) return this.exitNoteAndMove(1);
       if (kb.matches(data, "tui.select.pageUp")) return this.exitNoteAndMove(-this.pageStep());
       if (kb.matches(data, "tui.select.pageDown")) return this.exitNoteAndMove(this.pageStep());
-      this.input.handleInput(data); // onSubmit drives submit
+      this.input.handleInput(data); // onSubmit drives save
       this.config.tui?.requestRender();
       return;
     }
-    if (this.noteIdx >= 0 && kb.matches(data, "tui.input.tab")) {
-      this.enterNote();
+    if (this.config.annotate === true && kb.matches(data, "tui.input.tab")) {
+      this.mode = "annotate";
+      this.applyMode();
+      this.config.tui?.requestRender();
       return;
     }
     // Quick keys 1-9: list mode only. In annotate mode every keystroke is
@@ -212,16 +163,10 @@ export class SelectDialog<T extends string = string> extends Container implement
     const printable = decodeKittyPrintable(data) ?? data;
     if (printable.length === 1 && printable >= "1" && printable <= "9") {
       const row = printable.charCodeAt(0) - 49; // "1" -> 0
-      if (row < this.internalItems.length) {
-        if (row === this.noteIdx) this.enterNote();
-        else this.finish(row, this.draftAnnotation());
+      if (row < this.config.items.length) {
+        this.finish(row, undefined);
         return;
       }
-    }
-    // Space on the note row toggles it (off discards the text entirely).
-    if (this.noteIdx >= 0 && this.cursorRow === this.noteIdx && printable === " ") {
-      this.setNoteOn(!this.noteOn);
-      return;
     }
     this.selectList.handleInput(data);
     this.config.tui?.requestRender();
@@ -235,7 +180,7 @@ export class SelectDialog<T extends string = string> extends Container implement
 
   set focused(value: boolean) {
     this._focused = value;
-    if (this.noteRow !== undefined) this.input.focused = this.mode === "annotate" && value;
+    if (this.mode === "annotate") this.input.focused = value;
   }
 
   dispose(): void {
@@ -243,9 +188,25 @@ export class SelectDialog<T extends string = string> extends Container implement
   }
 
   private applyMode(): void {
-    if (this.noteRow !== undefined) this.input.focused = this.mode === "annotate" && this._focused;
+    this.frame.setExtra(this.mode === "annotate" ? this.buildAnnotateRow() : undefined);
     this.clear();
     this.addChild(this.frame);
+  }
+
+  private buildAnnotateRow(): Container {
+    this.input.focused = this._focused;
+    const row = new Container();
+    const selected = this.selectList.getSelectedItem();
+    row.addChild(
+      new Text(
+        this.config.theme.fg("muted", "note on ") +
+          this.config.theme.fg("accent", `"${selected?.label ?? ""}"`),
+        1,
+        0,
+      ),
+    );
+    row.addChild(this.input);
+    return row;
   }
 
   private buildContent(): Component {
@@ -269,57 +230,30 @@ export class SelectDialog<T extends string = string> extends Container implement
     const sep = this.config.theme.fg("muted", HINT_SEPARATOR);
     if (this.mode === "annotate") {
       return [
-        keyHint("tui.input.submit", "submit"),
+        keyHint("tui.input.submit", "save note"),
         "↑↓ select",
         keyHint("tui.select.cancel", "back"),
       ].join(sep);
     }
     const hints = [keyHint("tui.select.up", "move")];
     if (this.config.items.length > 3) hints.push("1-9 select");
-    if (this.noteIdx >= 0) hints.push(keyHint("tui.input.tab", "note"));
+    if (this.config.annotate === true) hints.push(keyHint("tui.input.tab", "note"));
     hints.push(keyHint("tui.select.confirm", "select"), keyHint("tui.select.cancel", "cancel"));
     return hints.join(sep);
   }
 
   private pageStep(): number {
-    return Math.min(this.internalItems.length, this.config.maxVisible ?? 10);
+    return Math.min(this.config.items.length, this.config.maxVisible ?? 10);
   }
 
-  /** Open the note: toggle it on if needed, then focus the input. */
-  private enterNote(): void {
-    if (this.noteOn) {
-      this.mode = "annotate";
-      this.applyMode();
-      this.config.tui?.requestRender();
-      return;
-    }
-    this.setNoteOn(true);
-  }
-
-  /** Note on → text visible below the row; off → text discarded entirely. */
-  private setNoteOn(on: boolean): void {
-    this.noteOn = on;
-    if (!on) this.input.setValue("");
-    if (this.noteIdx >= 0) {
-      const noteItem = this.internalItems[this.noteIdx];
-      if (noteItem !== undefined) noteItem.label = on ? NOTE_ON_LABEL : NOTE_OFF_LABEL;
-      this.selectList.invalidate();
-    }
-    this.frame.setExtra(on && this.noteRow !== undefined ? this.noteRow : undefined);
-    this.mode = on ? "annotate" : "list";
-    this.applyMode();
-    this.config.tui?.requestRender();
-  }
-
-  /** Exit the note (text kept while the note is on) and move the list cursor —
-   *  the input is a sub-focus of the list, not a separate room. */
+  /** Exit the note (draft retained) and move the list cursor — the input is a
+   *  sub-focus of the list, not a separate room. */
   private exitNoteAndMove(delta: number): void {
     this.backToList();
-    const total = this.internalItems.length;
+    const total = this.config.items.length;
     if (total === 0) return;
     this.cursorRow = Math.max(0, Math.min(total - 1, this.cursorRow + delta));
     this.selectList.setSelectedIndex(this.cursorRow);
-    if (this.noteIdx === -1 || this.cursorRow < this.noteIdx) this.lastItemRow = this.cursorRow;
     this.config.tui?.requestRender();
   }
 
@@ -330,11 +264,14 @@ export class SelectDialog<T extends string = string> extends Container implement
     this.config.tui?.requestRender();
   }
 
-  /** The note contributes an annotation only when it is toggled on and non-empty. */
-  private draftAnnotation(): string | undefined {
-    if (!this.noteOn) return undefined;
+  private submitAnnotation(): void {
+    const selected = this.selectList.getSelectedItem();
+    if (selected === null) {
+      this.cancel();
+      return;
+    }
     const annotation = this.input.getValue().trim();
-    return annotation === "" ? undefined : annotation;
+    this.finish(Number(selected.value), annotation === "" ? undefined : annotation);
   }
 
   private finish(rowIndex: number, annotation: string | undefined): void {

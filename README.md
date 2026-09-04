@@ -79,13 +79,15 @@ Two tiers, mirroring pi's own layering (promise API over composable classes):
 - Results are consumed by extension code; nothing here is shaped for direct
   model consumption.
 
-Implemented: `select` with an optional **note row** — `[ ] Add note` as the
-last row: Enter (or Tab) opens it, space toggles it (on focuses the input, off
-discards the text), the typed note stays visible and submits with the
-highlighted entry. Plus `multiSelect`: toggle any number of entries (space, or
-1–9 directly) with the same toggleable note row — guidance on a selection, or
-a correction with none. The note is dialog state, not a mode: it never appears
-in `values`/`indexes`, arrows exit the note and keep navigating, and Enter
+Implemented: `select` with optional annotation — Tab opens a note input below
+the list, scoped to the highlighted entry (`note on "…"`); arrows exit it and
+keep navigating; Enter in the input submits entry + note. Plus `multiSelect`:
+numbered rows (`1. [ ] item` — the number doubles as the quick key, and maps
+to `result.index` + 1), toggle any number of entries (space, or 1–9 directly)
+with a toggleable note row — `[ ] Add note`, the last number: toggling it on
+focuses the input, toggling it off discards the text entirely. Guidance on a
+selection, or a correction with none, are both first-class outcomes. The note
+is dialog state, not a mode: it never appears in `values`/`indexes`, and Enter
 anywhere submits the visible state.
 
 ```typescript
@@ -95,7 +97,7 @@ interface SelectChoice<T extends string = string> {
   value: T;
   /** Row position in the input items; disambiguates duplicate values. */
   index: number;
-  /** Custom text from the note row. Separate field; absent unless provided. */
+  /** Custom text from the note input. Separate field; absent unless provided. */
   annotation?: string;
 }
 
@@ -127,7 +129,8 @@ if (picked.kind === "choice") {
 
 `select` extras: `notice` (informational line), `body` (caller-styled preview
 component), per-item `tone: "danger"`, and 1–9 quick-select in list mode —
-mode-scoped, so digits typed in the note field are always text.
+mode-scoped, so digits typed in the note are always text. The text caret in
+the note input is visible only while the input is focused.
 
 ## Versioning vs. pi
 

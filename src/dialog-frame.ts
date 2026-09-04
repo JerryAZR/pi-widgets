@@ -119,6 +119,7 @@ export class DialogFrame extends Container {
  */
 export class NoteRow extends Container {
   private readonly captionText = new Text("", 1, 0);
+  private readonly input: Input;
   private captionFn: () => string;
   private themeRef: Theme;
 
@@ -130,11 +131,21 @@ export class NoteRow extends Container {
     super();
     this.captionFn = caption;
     this.themeRef = theme;
+    this.input = input;
     this.addChild(this.captionText);
     this.addChild(input);
   }
 
   override render(width: number): string[] {
+    // Unfocused note: render the text plain, without the blocky caret —
+    // upstream Input draws its reverse-video cursor even when unfocused, and
+    // an unfocused note must not advertise a text-entry position.
+    if (!this.input.focused) {
+      const lines = [truncateToWidth(this.themeRef.fg("muted", this.captionFn()), width)];
+      const value = this.input.getValue();
+      if (value !== "") lines.push(truncateToWidth(this.themeRef.fg("dim", `> ${value}`), width));
+      return lines;
+    }
     this.captionText.setText(this.themeRef.fg("muted", this.captionFn()));
     return super.render(width);
   }
