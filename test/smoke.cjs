@@ -213,6 +213,37 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   m.dialog.handleInput("\x1b");
   assert("15 multi esc cancel", m.getResult(), { kind: "cancel" });
 
+  // --- arrow exits note and keeps navigating (both widgets) ---
+
+  // multi: type note -> Down exits note AND moves cursor -> toggle row 1 ->
+  // Tab back (draft preserved) -> Enter submits note + selection together
+  m = makeMulti(items);
+  m.dialog.handleInput("\t");
+  m.dialog.handleInput("x");
+  m.dialog.handleInput("\x1b[B"); // down: exits note, cursor 0 -> 1
+  m.dialog.handleInput(" "); // toggle row 1
+  m.dialog.handleInput("\t"); // back into note; draft must survive
+  m.dialog.handleInput("\r"); // submit from note
+  assert("16 multi arrow-exit round trip", m.getResult(), {
+    kind: "choice",
+    values: ["staging"],
+    indexes: [1],
+    annotation: "x",
+  });
+
+  // single-select: Down in annotate exits and moves cursor; Enter in list
+  // picks the moved-to row (draft is retained but not submitted)
+  g = make(items);
+  g.dialog.handleInput("\t");
+  g.dialog.handleInput("x");
+  g.dialog.handleInput("\x1b[B"); // exits note, cursor -> 1
+  g.dialog.handleInput("\r"); // list-mode enter
+  assert("17 select arrow-exit then enter", g.getResult(), {
+    kind: "choice",
+    value: "staging",
+    index: 1,
+  });
+
   console.log("\nall smoke tests passed");
 })().catch((e) => {
   console.error("FAIL:", e.message);

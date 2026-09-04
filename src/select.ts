@@ -10,7 +10,9 @@ import {
   Spacer,
   Text,
   decodeKittyPrintable,
+  matchesKey,
   truncateToWidth,
+  Key,
   type Component,
   type Focusable,
   type KeybindingsManager,
@@ -77,6 +79,8 @@ export class SelectDialog<T extends string = string> extends Container implement
   private readonly frame: DialogFrame;
   private settled = false;
   private _focused = false;
+  /** Row the SelectList cursor is on (tracked; SelectList exposes only the item). */
+  private cursorRow = 0;
 
   constructor(config: SelectDialogConfig<T>) {
     super();
@@ -94,7 +98,13 @@ export class SelectDialog<T extends string = string> extends Container implement
     const initialIndex = config.initialValue
       ? config.items.findIndex((item) => item.value === config.initialValue)
       : -1;
-    if (initialIndex >= 0) this.selectList.setSelectedIndex(initialIndex);
+    if (initialIndex >= 0) {
+      this.selectList.setSelectedIndex(initialIndex);
+      this.cursorRow = initialIndex;
+    }
+    this.selectList.onSelectionChange = (item) => {
+      this.cursorRow = Number(item.value); // internal items are row-number-keyed
+    };
 
     // Per-item tone: truncatePrimary receives the item and produces the primary
     // cell, so it is the one hook where a row-specific color can be applied.
@@ -131,6 +141,13 @@ export class SelectDialog<T extends string = string> extends Container implement
         this.backToList();
         return;
       }
+      // Arrows exit the note and keep navigating the list — the single-line
+      // Input never consumes them (arrow sequences are rejected as control
+      // characters upstream), so this is a free round-trip accelerator.
+      if (matchesKey(data, Key.up)) return this.exitNoteAndMove(-1);
+      if (matchesKey(data, Key.down)) return this.exitNoteAndMove(1);
+      if (kb.matches(data, "tui.select.pageUp")) return this.exitNoteAndMove(-this.pageStep());
+      if (kb.matches(data, "tui.select.pageDown")) return this.exitNoteAndMove(this.pageStep());
       this.input.handleInput(data); // onSubmit drives save
       this.config.tui?.requestRender();
       return;
@@ -212,13 +229,32 @@ export class SelectDialog<T extends string = string> extends Container implement
   private hints(): string {
     const sep = this.config.theme.fg("muted", HINT_SEPARATOR);
     if (this.mode === "annotate") {
-      return [keyHint("tui.input.submit", "save note"), keyHint("tui.select.cancel", "back")].join(sep);
+      return [
+        keyHint("tui.input.submit", "save note"),
+        "↑↓ select",
+        keyHint("tui.select.cancel", "back"),
+      ].join(sep);
     }
     const hints = [keyHint("tui.select.up", "move")];
     if (this.config.items.length > 3) hints.push("1-9 select");
     if (this.config.annotate === true) hints.push(keyHint("tui.input.tab", "note"));
     hints.push(keyHint("tui.select.confirm", "select"), keyHint("tui.select.cancel", "cancel"));
     return hints.join(sep);
+  }
+
+  private pageStep(): number {
+    return Math.min(this.config.items.length, this.config.maxVisible ?? 10);
+  }
+
+  /** Exit the note (draft retained) and move the list cursor — the input is a
+   *  sub-focus of the list, not a separate room. */
+  private exitNoteAndMove(delta: number): void {
+    this.backToList();
+    const total = this.config.items.length;
+    if (total === 0) return;
+    this.cursorRow = Math.max(0, Math.min(total - 1, this.cursorRow + delta));
+    this.selectList.setSelectedIndex(this.cursorRow);
+    this.config.tui?.requestRender();
   }
 
   private backToList(): void {

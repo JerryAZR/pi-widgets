@@ -98,6 +98,13 @@ export class MultiSelectDialog<T extends string = string>
         this.backToList();
         return;
       }
+      // Arrows exit the note and keep navigating the list — the single-line
+      // Input never consumes them (arrow sequences are rejected as control
+      // characters upstream), so this is a free round-trip accelerator.
+      if (matchesKey(data, Key.up)) return this.exitNoteAndMove(-1);
+      if (matchesKey(data, Key.down)) return this.exitNoteAndMove(1);
+      if (kb.matches(data, "tui.select.pageUp")) return this.exitNoteAndMove(-this.list.maxVisible);
+      if (kb.matches(data, "tui.select.pageDown")) return this.exitNoteAndMove(this.list.maxVisible);
       this.input.handleInput(data); // onSubmit saves the note and submits
       this.config.tui?.requestRender();
       return;
@@ -185,7 +192,11 @@ export class MultiSelectDialog<T extends string = string>
   private hints(): string {
     const sep = this.config.theme.fg("muted", HINT_SEPARATOR);
     if (this.mode === "note") {
-      return [keyHint("tui.input.submit", "submit"), keyHint("tui.select.cancel", "back")].join(sep);
+      return [
+        keyHint("tui.input.submit", "submit"),
+        "↑↓ select",
+        keyHint("tui.select.cancel", "back"),
+      ].join(sep);
     }
     const hints = [keyHint("tui.select.up", "move")];
     if (this.config.items.length > 3) hints.push("1-9 toggle");
@@ -196,6 +207,11 @@ export class MultiSelectDialog<T extends string = string>
     if (this.config.annotate !== false) hints.push(keyHint("tui.input.tab", "note"));
     hints.push(keyHint("tui.select.cancel", "cancel"));
     return hints.join(sep);
+  }
+
+  private exitNoteAndMove(delta: number): void {
+    this.backToList();
+    this.list.moveCursor(delta);
   }
 
   private backToList(): void {
