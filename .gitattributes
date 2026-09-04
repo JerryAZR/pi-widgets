@@ -1,0 +1,16 @@
+# Normalize all text files to LF in the repo; git handles checkout per-OS.
+* text=auto eol=lf
+
+# Force LF for scripts and configs consumed by tooling
+*.sh text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.ts text eol=lf
+*.cjs text eol=lf
+
+# Windows-only files
+*.bat text eol=crlf
+
+# Binary assets
+*.png binary
+*.gif binary
