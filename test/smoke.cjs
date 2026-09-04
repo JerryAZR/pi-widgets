@@ -167,6 +167,44 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     return { dialog, getResult: () => result };
   }
 
+  // rows render numbered (1-based); the note row is deliberately unnumbered
+  const numbered = makeMulti(items);
+  const rendered = numbered.dialog.render(80).join("\n");
+  if (!rendered.includes("1.") || !rendered.includes("2.") || !rendered.includes("Add note")) {
+    console.error("FAIL numbered rows:", JSON.stringify(rendered));
+    process.exit(1);
+  }
+  if (rendered.includes("3.")) {
+    console.error("FAIL note row must not be numbered:", JSON.stringify(rendered));
+    process.exit(1);
+  }
+  console.log("ok rows are numbered, note row unnumbered");
+
+  // caret renders only while the note input is focused
+  const caret = makeMulti(items);
+  caret.dialog.focused = true; // the TUI host focuses the component (setFocus)
+  caret.dialog.handleInput("\x1b[B");
+  caret.dialog.handleInput("\x1b[B"); // -> note row
+  caret.dialog.handleInput(" "); // on, focused
+  caret.dialog.handleInput("x");
+  const focusedOut = caret.dialog.render(80).join("\n");
+  if (!focusedOut.includes("\x1b[7m")) {
+    console.error("FAIL focused note should show caret:", JSON.stringify(focusedOut));
+    process.exit(1);
+  }
+  console.log("ok focused note shows caret");
+  caret.dialog.handleInput("\x1b[A"); // exit note (cursor: note row -> last item)
+  const unfocusedOut = caret.dialog.render(80).join("\n");
+  if (unfocusedOut.includes("\x1b[7m")) {
+    console.error("FAIL unfocused note must not show caret:", JSON.stringify(unfocusedOut));
+    process.exit(1);
+  }
+  if (!unfocusedOut.includes("> x")) {
+    console.error("FAIL unfocused note text should stay visible:", JSON.stringify(unfocusedOut));
+    process.exit(1);
+  }
+  console.log("ok unfocused note hides caret, keeps text");
+
   // space toggles cursor row; submit returns both selections in order
   let m = makeMulti(items);
   m.dialog.handleInput(" ");

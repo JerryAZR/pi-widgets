@@ -15,7 +15,6 @@
  */
 import {
   Container,
-  Input,
   Spacer,
   Text,
   decodeKittyPrintable,
@@ -28,7 +27,7 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
-import { DialogFrame, NoteRow } from "./dialog-frame.js";
+import { DialogFrame, NoteInput, NoteRow } from "./dialog-frame.js";
 import type {
   MultiSelectResult,
   SelectEntry,
@@ -60,7 +59,7 @@ export class MultiSelectDialog<T extends string = string>
 {
   private mode: Mode = "list";
   private readonly config: MultiSelectDialogConfig<T>;
-  private readonly input = new Input();
+  private readonly input: NoteInput;
   private readonly frame: DialogFrame;
   private readonly noteRow: NoteRow | undefined;
   private readonly list: MultiList<T>;
@@ -73,6 +72,16 @@ export class MultiSelectDialog<T extends string = string>
     super();
     this.config = config;
     const hasNote = config.annotate !== false;
+
+    this.input = new NoteInput((s) => config.theme.fg("dim", s));
+    this.noteRow =
+      config.annotate !== false
+        ? new NoteRow(
+            () => "note (optional, applies to the whole answer)",
+            config.theme,
+            this.input,
+          )
+        : undefined;
 
     if (config.initialValues !== undefined) {
       for (const value of config.initialValues) {
@@ -92,15 +101,6 @@ export class MultiSelectDialog<T extends string = string>
 
     this.input.onEscape = () => this.backToList();
     this.input.onSubmit = () => this.submit(this.draftAnnotation());
-
-    this.noteRow =
-      config.annotate !== false
-        ? new NoteRow(
-            () => "note (optional, applies to the whole answer)",
-            config.theme,
-            this.input,
-          )
-        : undefined;
 
     this.frame = new DialogFrame({
       title: config.title,
@@ -343,8 +343,9 @@ class MultiList<T extends string> implements Component {
       const num = `${String(i + 1).padStart(numWidth)}.`;
 
       if (this.hasNote && i === this.items.length) {
+        // Deliberately unnumbered: the note is not a regular selection.
         const marker = this.noteOn() ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
-        let line = `${pointer}${num} ${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
+        let line = `${pointer}${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
         if (isCursor) line = this.theme.bg("selectedBg", line);
         lines.push(truncateToWidth(line, width));
         continue;

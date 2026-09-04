@@ -119,14 +119,14 @@ export class DialogFrame extends Container {
  */
 export class NoteRow extends Container {
   private readonly captionText = new Text("", 1, 0);
-  private readonly input: Input;
+  readonly input: NoteInput;
   private captionFn: () => string;
   private themeRef: Theme;
 
   constructor(
     caption: () => string,
     theme: Theme,
-    input: Input,
+    input: NoteInput,
   ) {
     super();
     this.captionFn = caption;
@@ -137,16 +137,30 @@ export class NoteRow extends Container {
   }
 
   override render(width: number): string[] {
-    // Unfocused note: render the text plain, without the blocky caret —
-    // upstream Input draws its reverse-video cursor even when unfocused, and
-    // an unfocused note must not advertise a text-entry position.
-    if (!this.input.focused) {
-      const lines = [truncateToWidth(this.themeRef.fg("muted", this.captionFn()), width)];
-      const value = this.input.getValue();
-      if (value !== "") lines.push(truncateToWidth(this.themeRef.fg("dim", `> ${value}`), width));
-      return lines;
-    }
     this.captionText.setText(this.themeRef.fg("muted", this.captionFn()));
     return super.render(width);
+  }
+}
+
+/** Input that draws its blocky caret only while focused.
+ *
+ * Upstream Input renders the reverse-video cursor unconditionally, which makes
+ * an unfocused note look like a live text-entry position that keys would not
+ * reach. Focused rendering is untouched (authentic pi input); unfocused, the
+ * value renders as plain dim text and an empty note renders nothing.
+ */
+export class NoteInput extends Input {
+  private readonly dim: (s: string) => string;
+
+  constructor(dim: (s: string) => string) {
+    super();
+    this.dim = dim;
+  }
+
+  override render(width: number): string[] {
+    if (this.focused) return super.render(width);
+    const value = this.getValue();
+    if (value === "") return [];
+    return [truncateToWidth(this.dim(`> ${value}`), width)];
   }
 }
