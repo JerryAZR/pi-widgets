@@ -79,8 +79,8 @@ Two tiers, mirroring pi's own layering (promise API over composable classes):
 - Results are consumed by extension code; nothing here is shaped for direct
   model consumption.
 
-First widget — **implemented**: `select` with optional annotation (Tab to attach
-custom text to the highlighted entry):
+Implemented: `select` with optional annotation (Tab to attach custom text to
+the highlighted entry), plus `multiSelect`:
 
 ```typescript
 interface SelectChoice<T extends string = string> {
@@ -104,6 +104,24 @@ if (result.kind === "choice") {
   result.annotation;  // "keep the staging DB" | undefined
 }
 ```
+
+`multiSelect`: toggle any number of entries (space, or 1–9 directly), plus an
+optional dialog-level note (Tab) that is not tied to any entry — guidance on a
+selection, or a correction with none. Empty `values` + a note is a first-class
+outcome; whether an empty submission is meaningful is the caller's policy.
+
+```typescript
+const picked = await multiSelect(ctx.ui, "Restart which services?", items);
+if (picked.kind === "choice") {
+  picked.values;      // selected values in row order (may be empty)
+  picked.indexes;     // parallel row positions
+  picked.annotation;  // dialog-level note | undefined
+}
+```
+
+`select` extras: `notice` (informational line), `body` (caller-styled preview
+component), per-item `tone: "danger"`, and 1–9 quick-select in list mode —
+mode-scoped, so digits typed in the note field are always text.
 
 ## Versioning vs. pi
 

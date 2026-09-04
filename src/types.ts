@@ -16,6 +16,9 @@ export interface SelectItem<T extends string = string> {
   label: string;
   /** Optional secondary line. */
   description?: string;
+  /** Visual tone. Currently `"danger"` renders the label in the theme's error
+   *  color. Purely visual — it never changes behavior or results. */
+  tone?: "danger";
 }
 
 /** Convenience: a plain string becomes an item whose value is the string itself. */
@@ -35,6 +38,23 @@ export type SelectResult<T extends string = string> =
     }
   | { kind: "cancel" };
 
+/** Result of the multi-select dialog. Discriminated on `kind`.
+ *
+ *  Empty `values` + an `annotation` is a first-class outcome: guidance or a
+ *  correction without any selection. Whether an empty submission is meaningful
+ *  is the caller's policy, not the widget's. */
+export type MultiSelectResult<T extends string = string> =
+  | {
+      kind: "choice";
+      /** Selected values in row order. May be empty. */
+      values: T[];
+      /** Row positions of the selected values; parallel to `values`. */
+      indexes: number[];
+      /** Dialog-level custom text (Tab). Separate field; absent unless provided. */
+      annotation?: string;
+    }
+  | { kind: "cancel" };
+
 /** Options shared by all widget dialogs. Mirrors pi's `ExtensionUIDialogOptions`. */
 export interface WidgetDialogOptions {
   /** Auto-cancel after this many milliseconds, with a live countdown in the title. */
@@ -49,6 +69,24 @@ export interface SelectOptions extends WidgetDialogOptions {
   annotate?: boolean;
   /** Initially highlighted entry value (first match wins). */
   initialValue?: string;
+  /** Maximum visible rows before scrolling. Default 10. */
+  maxVisible?: number;
+  /** Informational line rendered between the body and the list. Styled muted. */
+  notice?: string;
+  /** Caller-owned content rendered between the title and the list (e.g. a
+   *  preview assembled from pi's highlightCode/renderDiff). Style it yourself —
+   *  the widget renders it as-is; `ctx.ui.theme` is available for styling. */
+  body?: Component;
+}
+
+/** Options for the multi-select dialog. */
+export interface MultiSelectOptions extends WidgetDialogOptions {
+  /** Enable the dialog-level note (Tab): free text not tied to any entry.
+   *  Default true — selecting many + guidance, or none + correction, are both
+   *  first-class flows. */
+  annotate?: boolean;
+  /** Initially selected entry values (each first match wins). */
+  initialValues?: string[];
   /** Maximum visible rows before scrolling. Default 10. */
   maxVisible?: number;
 }

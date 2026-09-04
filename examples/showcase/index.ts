@@ -14,7 +14,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Text } from "@earendil-works/pi-tui";
 // jiti loads TS directly, so the showcase imports library source — no build step.
-import { select } from "../../src/index.ts";
+import { multiSelect, select } from "../../src/index.ts";
 
 interface WidgetDemo {
   name: string;
@@ -44,10 +44,42 @@ const demos: WidgetDemo[] = [
       ),
   },
   {
+    name: "select-rich",
+    description: "notice + preview body + danger tone",
+    run: async (_pi, ctx) =>
+      select(
+        ctx.ui,
+        "Deploy target:",
+        [
+          { value: "prod", label: "Production", description: "serves real traffic", tone: "danger" },
+          { value: "staging", label: "Staging", description: "pre-prod validation" },
+        ],
+        {
+          annotate: true,
+          notice: "2 deployments this week; last one rolled back",
+          body: new Text(ctx.ui.theme.fg("dim", "preview: 14 files changed, 3 services"), 1, 0),
+        },
+      ),
+  },
+  {
     name: "select-timeout",
     description: "annotation + auto-cancel after a 5s countdown",
     run: async (_pi, ctx) =>
       select(ctx.ui, "Quick! Pick:", ["yes", "no"], { annotate: true, timeout: 5000 }),
+  },
+  {
+    name: "multi-select",
+    description: "space/1-9 toggle rows, Tab adds a note (or none)",
+    run: async (_pi, ctx) =>
+      multiSelect(
+        ctx.ui,
+        "Which services to restart?",
+        [
+          { value: "api", label: "API", description: "stateless" },
+          { value: "worker", label: "Worker", description: "drains jobs first" },
+          { value: "db", label: "Database", description: "requires maintenance window", tone: "danger" },
+        ],
+      ),
   },
 ];
 
@@ -66,8 +98,14 @@ export default function (pi: ExtensionAPI): void {
       if ("value" in r) {
         lines.push(`  ${theme.fg("muted", "value:      ")}${JSON.stringify(r["value"])}`);
       }
+      if ("values" in r) {
+        lines.push(`  ${theme.fg("muted", "values:     ")}${JSON.stringify(r["values"])}`);
+      }
       if ("index" in r) {
         lines.push(`  ${theme.fg("muted", "index:      ")}${String(r["index"])}`);
+      }
+      if ("indexes" in r) {
+        lines.push(`  ${theme.fg("muted", "indexes:    ")}${JSON.stringify(r["indexes"])}`);
       }
       if ("annotation" in r) {
         lines.push(

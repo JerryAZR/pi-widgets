@@ -26,6 +26,7 @@
 
 // Types
 export type {
+  MultiSelectResult,
   SelectEntry,
   SelectItem,
   SelectOptions,
@@ -37,3 +38,4 @@ export type {
 // Tier 2 — components for custom compositions
 export { DialogFrame, type DialogFrameOptions } from "./dialog-frame.js";
 export { SelectDialog, select, type SelectDialogConfig } from "./select.js";
+export { MultiSelectDialog, multiSelect, type MultiSelectDialogConfig } from "./multi-select.js";

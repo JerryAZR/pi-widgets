@@ -7,7 +7,11 @@ import {
   Container,
   Input,
   SelectList,
+  Spacer,
   Text,
+  decodeKittyPrintable,
+  truncateToWidth,
+  type Component,
   type Focusable,
   type KeybindingsManager,
   type SelectListTheme,
@@ -20,6 +24,20 @@ import type { SelectEntry, SelectItem, SelectOptions, SelectResult, WidgetsUI } 
 type Mode = "list" | "annotate";
 
 const HINT_SEPARATOR = " · ";
+
+/** Render-time-styled informational line (theme-switch safe by construction). */
+class NoticeLine implements Component {
+  constructor(
+    private readonly text: string,
+    private readonly theme: Theme,
+  ) {}
+
+  render(width: number): string[] {
+    return [truncateToWidth(this.theme.fg("muted", this.text), width)];
+  }
+
+  invalidate(): void {}
+}
 
 /** Build a SelectList theme from an injected Theme instance.
  *
@@ -45,6 +63,8 @@ export interface SelectDialogConfig<T extends string = string> {
   annotate?: boolean | undefined;
   initialValue?: T | undefined;
   maxVisible?: number | undefined;
+  notice?: string | undefined;
+  body?: Component | undefined;
   timeoutMs?: number | undefined;
   done: (result: SelectResult<T>) => void;
 }
@@ -76,6 +96,13 @@ export class SelectDialog<T extends string = string> extends Container implement
       : -1;
     if (initialIndex >= 0) this.selectList.setSelectedIndex(initialIndex);
 
+    // Per-item tone: truncatePrimary receives the item and produces the primary
+    // cell, so it is the one hook where a row-specific color can be applied.
+    // Styling at selection stays intact: theme.selectedText wraps the whole row
+    // afterwards, and each theme.fg emits its own SGR, so the inner error tone
+    // wins for the label text.
+    const content = this.buildContent();
+
     this.selectList.onSelect = (item) => this.finish(Number(item.value), undefined);
     this.selectList.onCancel = () => this.cancel();
 
@@ -87,7 +114,7 @@ export class SelectDialog<T extends string = string> extends Container implement
     this.frame = new DialogFrame({
       title: config.title,
       theme: config.theme,
-      content: this.selectList,
+      content,
       hints: () => this.hints(),
       tui: config.tui,
       timeoutMs: config.timeoutMs,
@@ -113,6 +140,16 @@ export class SelectDialog<T extends string = string> extends Container implement
       this.applyMode();
       this.config.tui?.requestRender();
       return;
+    }
+    // Quick keys 1-9: list mode only. In annotate mode every keystroke is
+    // routed to the Input before this point, so typed digits are typed text.
+    const printable = decodeKittyPrintable(data) ?? data;
+    if (printable.length === 1 && printable >= "1" && printable <= "9") {
+      const row = printable.charCodeAt(0) - 49; // "1" -> 0
+      if (row < this.config.items.length) {
+        this.finish(row, undefined);
+        return;
+      }
     }
     this.selectList.handleInput(data);
     this.config.tui?.requestRender();
@@ -155,14 +192,32 @@ export class SelectDialog<T extends string = string> extends Container implement
     return row;
   }
 
+  private buildContent(): Component {
+    const body = this.config.body;
+    const notice = this.config.notice;
+    if (body === undefined && notice === undefined) return this.selectList;
+    const c = new Container();
+    if (body !== undefined) {
+      c.addChild(body);
+      c.addChild(new Spacer(1));
+    }
+    if (notice !== undefined) {
+      c.addChild(new NoticeLine(notice, this.config.theme));
+      c.addChild(new Spacer(1));
+    }
+    c.addChild(this.selectList);
+    return c;
+  }
+
   private hints(): string {
     const sep = this.config.theme.fg("muted", HINT_SEPARATOR);
     if (this.mode === "annotate") {
       return [keyHint("tui.input.submit", "save note"), keyHint("tui.select.cancel", "back")].join(sep);
     }
-    const hints = [keyHint("tui.select.up", "move"), keyHint("tui.select.confirm", "select")];
+    const hints = [keyHint("tui.select.up", "move")];
+    if (this.config.items.length > 3) hints.push("1-9 select");
     if (this.config.annotate === true) hints.push(keyHint("tui.input.tab", "note"));
-    hints.push(keyHint("tui.select.cancel", "cancel"));
+    hints.push(keyHint("tui.select.confirm", "select"), keyHint("tui.select.cancel", "cancel"));
     return hints.join(sep);
   }
 
@@ -247,6 +302,8 @@ export async function select<const T extends string = string>(
         annotate: options.annotate,
         initialValue: options.initialValue as T | undefined,
         maxVisible: options.maxVisible,
+        notice: options.notice,
+        body: options.body,
         timeoutMs: options.timeout,
         done,
       });

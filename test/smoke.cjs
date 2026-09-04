@@ -42,7 +42,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     matches: (data, id) =>
       (id === "tui.select.cancel" && data === "\x1b") ||
       (id === "tui.input.tab" && data === "\t") ||
-      (id === "tui.input.submit" && data === "\r"),
+      (id === "tui.input.submit" && data === "\r") ||
+      (id === "tui.select.confirm" && data === "\r"),
   };
   const tui = { requestRender() {} };
 
@@ -122,6 +123,95 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   g.dialog.handleInput("\x1b[B"); // down arrow
   g.dialog.handleInput("\r");
   assert("8 duplicate values", g.getResult(), { kind: "choice", value: "same", index: 1 });
+
+  // number key selects directly in list mode
+  const three = [
+    { value: "a", label: "A" },
+    { value: "b", label: "B" },
+    { value: "c", label: "C" },
+  ];
+  g = make(three);
+  g.dialog.handleInput("3");
+  assert("9 number key", g.getResult(), { kind: "choice", value: "c", index: 2 });
+
+  // digit typed in annotate mode is text, never a selection
+  g = make(three);
+  g.dialog.handleInput("\t");
+  g.dialog.handleInput("1");
+  g.dialog.handleInput("2");
+  g.dialog.handleInput("\r");
+  assert("10 digit in note is text", g.getResult(), {
+    kind: "choice",
+    value: "a",
+    index: 0,
+    annotation: "12",
+  });
+
+  // --- multiSelect ---
+  const { MultiSelectDialog } = await jiti.import("./src/multi-select.ts");
+
+  function makeMulti(items, opts = {}) {
+    let result;
+    const dialog = new MultiSelectDialog({
+      title: "Test",
+      items,
+      theme,
+      keybindings: kb,
+      tui,
+      annotate: opts.annotate,
+      initialValues: opts.initialValues,
+      done: (r) => {
+        result = r;
+      },
+    });
+    return { dialog, getResult: () => result };
+  }
+
+  // space toggles cursor row; submit returns both selections in order
+  let m = makeMulti(items);
+  m.dialog.handleInput(" ");
+  m.dialog.handleInput("\x1b[B");
+  m.dialog.handleInput(" ");
+  m.dialog.handleInput("\r");
+  assert("11 multi space toggles", m.getResult(), {
+    kind: "choice",
+    values: ["prod", "staging"],
+    indexes: [0, 1],
+  });
+
+  // number keys toggle
+  m = makeMulti(items);
+  m.dialog.handleInput("2");
+  m.dialog.handleInput("\r");
+  assert("12 multi digit toggle", m.getResult(), {
+    kind: "choice",
+    values: ["staging"],
+    indexes: [1],
+  });
+
+  // none selected + note -> guidance/correction outcome
+  m = makeMulti(items);
+  m.dialog.handleInput("\t");
+  m.dialog.handleInput("focus api");
+  m.dialog.handleInput("\r");
+  assert("13 multi none + note", m.getResult(), {
+    kind: "choice",
+    values: [],
+    indexes: [],
+    annotation: "focus api",
+  });
+
+  // toggle off -> empty selection without annotation field
+  m = makeMulti(items);
+  m.dialog.handleInput(" ");
+  m.dialog.handleInput(" ");
+  m.dialog.handleInput("\r");
+  assert("14 multi toggle off", m.getResult(), { kind: "choice", values: [], indexes: [] });
+
+  // esc cancels
+  m = makeMulti(items);
+  m.dialog.handleInput("\x1b");
+  assert("15 multi esc cancel", m.getResult(), { kind: "cancel" });
 
   console.log("\nall smoke tests passed");
 })().catch((e) => {
