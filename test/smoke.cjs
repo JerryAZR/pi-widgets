@@ -1,0 +1,130 @@
+/**
+ * Headless smoke test for the select dialog state machine.
+ *
+ * Loads library source through jiti (the same loader pi uses for extensions),
+ * stubs the keybindings manager, and drives real input bytes through the
+ * component. Run: npm test
+ */
+const path = require("node:path");
+
+function findJiti() {
+  // Direct filesystem path first: package "exports" maps block deep require
+  // paths like "pi-coding-agent/node_modules/jiti" even though the dir exists.
+  const nested = path.join(
+    __dirname,
+    "..",
+    "node_modules",
+    "@earendil-works",
+    "pi-coding-agent",
+    "node_modules",
+    "jiti",
+  );
+  for (const candidate of [nested, "jiti"]) {
+    try {
+      return require(candidate);
+    } catch {
+      /* try next */
+    }
+  }
+  throw new Error("jiti not found (needed to load TS sources like pi does)");
+}
+
+const { createJiti } = findJiti();
+const jiti = createJiti(path.join(__dirname, "..", "package.json"));
+
+(async () => {
+  const pac = await jiti.import("@earendil-works/pi-coding-agent");
+  pac.initTheme("dark"); // keyHint() needs the host-initialized global theme
+  const { SelectDialog } = await jiti.import("./src/select.ts");
+
+  const theme = { fg: (_c, t) => t, bg: (_c, t) => t, bold: (t) => t };
+  const kb = {
+    matches: (data, id) =>
+      (id === "tui.select.cancel" && data === "\x1b") ||
+      (id === "tui.input.tab" && data === "\t") ||
+      (id === "tui.input.submit" && data === "\r"),
+  };
+  const tui = { requestRender() {} };
+
+  function make(items, opts = {}) {
+    let result;
+    const dialog = new SelectDialog({
+      title: "Test",
+      items,
+      theme,
+      keybindings: kb,
+      tui,
+      annotate: opts.annotate ?? true,
+      done: (r) => {
+        result = r;
+      },
+    });
+    return { dialog, getResult: () => result };
+  }
+
+  const items = [
+    { value: "prod", label: "Production", description: "real traffic" },
+    { value: "staging", label: "Staging" },
+  ];
+
+  const assert = (label, actual, expected) => {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    if (a !== e) {
+      console.error(`FAIL ${label}: ${a} !== ${e}`);
+      process.exit(1);
+    }
+    console.log(`ok ${label}`);
+  };
+
+  // renders in list mode
+  let g = make(items);
+  if (g.dialog.render(80).length === 0) throw new Error("render produced no lines");
+  console.log("ok 1 renders in list mode");
+
+  // tab -> annotate -> type -> enter
+  g = make(items);
+  g.dialog.handleInput("\t");
+  for (const ch of "keep db") g.dialog.handleInput(ch);
+  g.dialog.handleInput("\r");
+  assert("2 annotate submit", g.getResult(), { kind: "choice", value: "prod", index: 0, annotation: "keep db" });
+
+  // enter in list mode -> plain choice, no annotation field
+  g = make(items, { annotate: false });
+  g.dialog.handleInput("\r");
+  assert("3 list enter", g.getResult(), { kind: "choice", value: "prod", index: 0 });
+
+  // esc in list mode -> cancel
+  g = make(items, { annotate: false });
+  g.dialog.handleInput("\x1b");
+  assert("4 esc cancel", g.getResult(), { kind: "cancel" });
+
+  // esc in annotate -> back to list (still open), esc again -> cancel
+  g = make(items);
+  g.dialog.handleInput("\t");
+  g.dialog.handleInput("\x1b");
+  assert("5a esc in annotate keeps dialog open", g.getResult(), undefined);
+  g.dialog.handleInput("\x1b");
+  assert("5b esc in list cancels", g.getResult(), { kind: "cancel" });
+
+  // empty annotation -> plain choice without the field
+  g = make(items);
+  g.dialog.handleInput("\t");
+  g.dialog.handleInput("\r");
+  assert("6 empty note omits field", g.getResult(), { kind: "choice", value: "prod", index: 0 });
+
+  // duplicate values -> index disambiguates the exact row
+  const dupes = [
+    { value: "same", label: "First" },
+    { value: "same", label: "Second" },
+  ];
+  g = make(dupes, { annotate: false });
+  g.dialog.handleInput("\x1b[B"); // down arrow
+  g.dialog.handleInput("\r");
+  assert("8 duplicate values", g.getResult(), { kind: "choice", value: "same", index: 1 });
+
+  console.log("\nall smoke tests passed");
+})().catch((e) => {
+  console.error("FAIL:", e.message);
+  process.exit(1);
+});
