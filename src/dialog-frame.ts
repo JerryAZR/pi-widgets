@@ -5,7 +5,15 @@
  * renders itself. The title and hint line are (re)built during `render()`, so
  * theme switches are picked up without extra invalidation bookkeeping.
  */
-import { Container, Spacer, Text, type Component, type TUI } from "@earendil-works/pi-tui";
+import {
+  Container,
+  Input,
+  Spacer,
+  Text,
+  truncateToWidth,
+  type Component,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import { DynamicBorder, type Theme } from "@earendil-works/pi-coding-agent";
 
 export interface DialogFrameOptions {
@@ -99,6 +107,35 @@ export class DialogFrame extends Container {
         : "";
     this.titleText.setText(title + suffix);
     this.hintsText.setText(this.opts.hints());
+    return super.render(width);
+  }
+}
+
+/** Persistent note row: caption line (re-evaluated each render) above an Input.
+ *
+ * The caller controls visibility (frame extra slot) and focus; the row renders
+ * its caption and the input's current text fresh on every render, so an
+ * unfocused note still shows its text — "everything visible is the answer".
+ */
+export class NoteRow extends Container {
+  private readonly captionText = new Text("", 1, 0);
+  private captionFn: () => string;
+  private themeRef: Theme;
+
+  constructor(
+    caption: () => string,
+    theme: Theme,
+    input: Input,
+  ) {
+    super();
+    this.captionFn = caption;
+    this.themeRef = theme;
+    this.addChild(this.captionText);
+    this.addChild(input);
+  }
+
+  override render(width: number): string[] {
+    this.captionText.setText(this.themeRef.fg("muted", this.captionFn()));
     return super.render(width);
   }
 }

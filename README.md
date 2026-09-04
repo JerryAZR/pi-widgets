@@ -79,8 +79,14 @@ Two tiers, mirroring pi's own layering (promise API over composable classes):
 - Results are consumed by extension code; nothing here is shaped for direct
   model consumption.
 
-Implemented: `select` with optional annotation (Tab to attach custom text to
-the highlighted entry), plus `multiSelect`:
+Implemented: `select` with an optional **note row** — `[ ] Add note` as the
+last row: Enter (or Tab) opens it, space toggles it (on focuses the input, off
+discards the text), the typed note stays visible and submits with the
+highlighted entry. Plus `multiSelect`: toggle any number of entries (space, or
+1–9 directly) with the same toggleable note row — guidance on a selection, or
+a correction with none. The note is dialog state, not a mode: it never appears
+in `values`/`indexes`, arrows exit the note and keep navigating, and Enter
+anywhere submits the visible state.
 
 ```typescript
 interface SelectChoice<T extends string = string> {
@@ -89,7 +95,7 @@ interface SelectChoice<T extends string = string> {
   value: T;
   /** Row position in the input items; disambiguates duplicate values. */
   index: number;
-  /** Custom text attached via Tab. Separate field; absent unless provided. */
+  /** Custom text from the note row. Separate field; absent unless provided. */
   annotation?: string;
 }
 
@@ -115,7 +121,7 @@ const picked = await multiSelect(ctx.ui, "Restart which services?", items);
 if (picked.kind === "choice") {
   picked.values;      // selected values in row order (may be empty)
   picked.indexes;     // parallel row positions
-  picked.annotation;  // dialog-level note | undefined
+  picked.annotation;  // note text | undefined — empty submission is the caller's call
 }
 ```
 

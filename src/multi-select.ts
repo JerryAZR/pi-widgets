@@ -1,8 +1,14 @@
 /**
- * The multi-select dialog: toggle any number of entries, optionally attaching
- * a dialog-level note (Tab) — guidance on a selection, or a correction with
- * none. Tier 1 entry point is `multiSelect()`; `MultiSelectDialog` is the
- * Tier 2 component.
+ * The multi-select dialog: toggle any number of entries, plus a toggleable
+ * note row — free text not tied to any entry. Guidance on a selection, or a
+ * correction with none, are both first-class outcomes. Tier 1 entry point is
+ * `multiSelect()`; `MultiSelectDialog` is the Tier 2 component.
+ *
+ * Note model — "everything visible is the answer": the note is the last row
+ * (`[ ] Add note`). Space/its digit toggles it: on → the input auto-focuses;
+ * off → the text is discarded entirely. While the note is on its text stays
+ * visible, and Enter anywhere submits selections + note together. The note
+ * row never appears in `values`/`indexes`.
  *
  * Rendering is own-built (not SelectList): rows carry independent checkmark
  * state, which a single-select list cannot express.
@@ -22,7 +28,7 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
-import { DialogFrame } from "./dialog-frame.js";
+import { DialogFrame, NoteRow } from "./dialog-frame.js";
 import type {
   MultiSelectResult,
   SelectEntry,
@@ -33,6 +39,7 @@ import type {
 type Mode = "list" | "note";
 
 const HINT_SEPARATOR = " · ";
+const NOTE_LABEL = "Add note";
 
 export interface MultiSelectDialogConfig<T extends string = string> {
   title: string;
@@ -55,14 +62,17 @@ export class MultiSelectDialog<T extends string = string>
   private readonly config: MultiSelectDialogConfig<T>;
   private readonly input = new Input();
   private readonly frame: DialogFrame;
+  private readonly noteRow: NoteRow | undefined;
   private readonly list: MultiList<T>;
   private readonly selected = new Set<number>();
+  private noteOn = false;
   private settled = false;
   private _focused = false;
 
   constructor(config: MultiSelectDialogConfig<T>) {
     super();
     this.config = config;
+    const hasNote = config.annotate !== false;
 
     if (config.initialValues !== undefined) {
       for (const value of config.initialValues) {
@@ -71,12 +81,26 @@ export class MultiSelectDialog<T extends string = string>
       }
     }
 
-    this.list = new MultiList<T>(config.items, this.selected, config.theme, config.maxVisible ?? 10);
+    this.list = new MultiList<T>(
+      config.items,
+      this.selected,
+      config.theme,
+      config.maxVisible ?? 10,
+      hasNote,
+      () => this.noteOn,
+    );
 
-    // Input keeps its state across mode switches, so typed notes survive
-    // Tab-away / Tab-back.
     this.input.onEscape = () => this.backToList();
-    this.input.onSubmit = () => this.submitWithNote();
+    this.input.onSubmit = () => this.submit(this.draftAnnotation());
+
+    this.noteRow =
+      config.annotate !== false
+        ? new NoteRow(
+            () => "note (optional, applies to the whole answer)",
+            config.theme,
+            this.input,
+          )
+        : undefined;
 
     this.frame = new DialogFrame({
       title: config.title,
@@ -110,10 +134,8 @@ export class MultiSelectDialog<T extends string = string>
       return;
     }
 
-    if (this.config.annotate !== false && kb.matches(data, "tui.input.tab")) {
-      this.mode = "note";
-      this.applyMode();
-      this.config.tui?.requestRender();
+    if (this.hasNote() && kb.matches(data, "tui.input.tab")) {
+      this.enterNote();
       return;
     }
     if (kb.matches(data, "tui.select.cancel") || matchesKey(data, Key.escape)) {
@@ -121,19 +143,26 @@ export class MultiSelectDialog<T extends string = string>
       return;
     }
     if (kb.matches(data, "tui.select.confirm") || matchesKey(data, Key.enter)) {
-      this.submit(undefined);
+      this.submit(this.draftAnnotation());
       return;
     }
+    const onNoteRow = this.hasNote() && this.list.cursor === this.config.items.length;
     if (matchesKey(data, Key.space)) {
-      this.toggleRow(this.list.cursor);
+      if (onNoteRow) this.toggleNote();
+      else this.toggleRow(this.list.cursor);
       return;
     }
-    // Quick keys 1-9 toggle rows directly; in note mode every keystroke is
-    // routed to the Input before this point, so typed digits are typed text.
+    // Quick keys 1-9 toggle rows directly; the digit for the note row toggles
+    // it. In note mode every keystroke is routed to the Input before this
+    // point, so typed digits are typed text.
     const printable = decodeKittyPrintable(data) ?? data;
     if (printable.length === 1 && printable >= "1" && printable <= "9") {
       const row = printable.charCodeAt(0) - 49; // "1" -> 0
-      this.toggleRow(row);
+      const maxRow = this.config.items.length + (this.hasNote() ? 1 : 0) - 1;
+      if (row <= maxRow) {
+        if (this.hasNote() && row === this.config.items.length) this.toggleNote();
+        else this.toggleRow(row);
+      }
       return;
     }
     if (matchesKey(data, Key.up)) {
@@ -166,27 +195,21 @@ export class MultiSelectDialog<T extends string = string>
 
   set focused(value: boolean) {
     this._focused = value;
-    if (this.mode === "note") this.input.focused = value;
+    if (this.noteRow !== undefined) this.input.focused = this.mode === "note" && value;
   }
 
   dispose(): void {
     this.frame.dispose();
   }
 
-  private applyMode(): void {
-    this.frame.setExtra(this.mode === "note" ? this.buildNoteRow() : undefined);
-    this.clear();
-    this.addChild(this.frame);
+  private hasNote(): boolean {
+    return this.noteRow !== undefined;
   }
 
-  private buildNoteRow(): Container {
-    this.input.focused = this._focused;
-    const row = new Container();
-    row.addChild(
-      new Text(this.config.theme.fg("muted", "note (optional, applies to the whole answer)"), 1, 0),
-    );
-    row.addChild(this.input);
-    return row;
+  private applyMode(): void {
+    if (this.noteRow !== undefined) this.input.focused = this.mode === "note" && this._focused;
+    this.clear();
+    this.addChild(this.frame);
   }
 
   private hints(): string {
@@ -200,11 +223,8 @@ export class MultiSelectDialog<T extends string = string>
     }
     const hints = [keyHint("tui.select.up", "move")];
     if (this.config.items.length > 3) hints.push("1-9 toggle");
-    hints.push(
-      "space toggle",
-      keyHint("tui.select.confirm", "submit"),
-    );
-    if (this.config.annotate !== false) hints.push(keyHint("tui.input.tab", "note"));
+    hints.push("space toggle", keyHint("tui.select.confirm", "submit"));
+    if (this.hasNote()) hints.push(keyHint("tui.input.tab", "note"));
     hints.push(keyHint("tui.select.cancel", "cancel"));
     return hints.join(sep);
   }
@@ -221,6 +241,28 @@ export class MultiSelectDialog<T extends string = string>
     this.config.tui?.requestRender();
   }
 
+  /** Open the note: toggle it on if needed, then focus the input. */
+  private enterNote(): void {
+    if (this.noteOn) {
+      this.mode = "note";
+      this.applyMode();
+      this.config.tui?.requestRender();
+      return;
+    }
+    this.toggleNote();
+  }
+
+  /** Note on → input auto-focuses, text visible below the row; off → text
+   *  discarded entirely. */
+  private toggleNote(): void {
+    this.noteOn = !this.noteOn;
+    if (!this.noteOn) this.input.setValue("");
+    this.frame.setExtra(this.noteOn && this.noteRow !== undefined ? this.noteRow : undefined);
+    this.mode = this.noteOn ? "note" : "list";
+    this.applyMode();
+    this.config.tui?.requestRender();
+  }
+
   private toggleRow(row: number): void {
     if (row < 0 || row >= this.config.items.length) return;
     if (this.selected.has(row)) this.selected.delete(row);
@@ -228,9 +270,11 @@ export class MultiSelectDialog<T extends string = string>
     this.config.tui?.requestRender();
   }
 
-  private submitWithNote(): void {
+  /** The note contributes an annotation only when it is toggled on and non-empty. */
+  private draftAnnotation(): string | undefined {
+    if (!this.noteOn) return undefined;
     const annotation = this.input.getValue().trim();
-    this.submit(annotation === "" ? undefined : annotation);
+    return annotation === "" ? undefined : annotation;
   }
 
   private submit(annotation: string | undefined): void {
@@ -254,31 +298,34 @@ export class MultiSelectDialog<T extends string = string>
   }
 }
 
-/** Own-built multi-select list: cursor + independent per-row checkmark state.
+/** Own-built multi-select list: cursor + independent per-row checkmark state,
+ *  plus a trailing `[ ] Add note` row when notes are enabled.
  *
  * All styling happens at render time (theme-switch safe); nothing cached.
  */
 class MultiList<T extends string> implements Component {
   cursor = 0;
   readonly maxVisible: number;
+  private readonly maxRow: number;
 
   constructor(
     private readonly items: SelectItem<T>[],
     private readonly selected: Set<number>,
     private readonly theme: Theme,
     maxVisible: number,
+    private readonly hasNote: boolean,
+    private readonly noteOn: () => boolean,
   ) {
-    this.maxVisible = Math.min(Math.max(items.length, 1), maxVisible);
+    this.maxRow = items.length + (hasNote ? 1 : 0) - 1;
+    this.maxVisible = Math.min(this.maxRow + 1, maxVisible);
   }
 
   moveCursor(delta: number): void {
-    const total = this.items.length;
-    if (total === 0) return;
-    this.cursor = Math.max(0, Math.min(total - 1, this.cursor + delta));
+    this.cursor = Math.max(0, Math.min(this.maxRow, this.cursor + delta));
   }
 
   render(width: number): string[] {
-    const total = this.items.length;
+    const total = this.maxRow + 1;
     if (total === 0) return [truncateToWidth(this.theme.fg("dim", "No options"), width)];
 
     // Keep the cursor inside a maxVisible-sized window.
@@ -287,11 +334,19 @@ class MultiList<T extends string> implements Component {
 
     const lines: string[] = [];
     for (let i = start; i < end; i++) {
-      const item = this.items[i]!;
       const isCursor = i === this.cursor;
-      const isSelected = this.selected.has(i);
-
       const pointer = isCursor ? this.theme.fg("accent", "❯ ") : "  ";
+
+      if (this.hasNote && i === this.items.length) {
+        const marker = this.noteOn() ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
+        let line = `${pointer}${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
+        if (isCursor) line = this.theme.bg("selectedBg", line);
+        lines.push(truncateToWidth(line, width));
+        continue;
+      }
+
+      const item = this.items[i]!;
+      const isSelected = this.selected.has(i);
       const marker = isSelected ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
       const label = item.tone === "danger" ? this.theme.fg("error", item.label) : item.label;
       let line = `${pointer}${marker} ${label}`;
@@ -313,8 +368,9 @@ class MultiList<T extends string> implements Component {
 }
 
 /** One-call multi-select dialog shaped like `ctx.ui.select`: title, entries,
- * options. Space or 1-9 toggles rows; Tab opens a dialog-level note that is
- * not tied to any entry — guidance on a selection, or a correction with none.
+ * options. Space or 1-9 toggles rows; the trailing `[ ] Add note` row toggles
+ * a dialog-level note that is not tied to any entry — guidance on a selection,
+ * or a correction with none. Toggling it off discards the text entirely.
  *
  * String entries become items whose value is the string itself.
  *
@@ -324,7 +380,13 @@ export async function multiSelect<const T extends string = string>(
   ui: WidgetsUI,
   title: string,
   items: readonly SelectEntry<T>[],
-  options: { annotate?: boolean; initialValues?: string[]; maxVisible?: number; timeout?: number; signal?: AbortSignal } = {},
+  options: {
+    annotate?: boolean;
+    initialValues?: string[];
+    maxVisible?: number;
+    timeout?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<MultiSelectResult<T>> {
   const entries: SelectItem<T>[] = items.map((item) =>
     typeof item === "string" ? { value: item as T, label: item } : item,
