@@ -1,0 +1,266 @@
+/**
+ * The select dialog: pick one entry, optionally attaching a custom note via
+ * Tab (Claude Code-style). Tier 1 entry point is the `select()` promise helper;
+ * `SelectDialog` is the Tier 2 component for custom compositions.
+ */
+import {
+  Container,
+  Input,
+  SelectList,
+  Text,
+  type Focusable,
+  type KeybindingsManager,
+  type SelectListTheme,
+  type TUI,
+} from "@earendil-works/pi-tui";
+import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
+import { DialogFrame } from "./dialog-frame.js";
+import type { SelectEntry, SelectItem, SelectOptions, SelectResult, WidgetsUI } from "./types.js";
+
+type Mode = "list" | "annotate";
+
+const HINT_SEPARATOR = " · ";
+
+/** Build a SelectList theme from an injected Theme instance.
+ *
+ * Deliberately not `getSelectListTheme()`: that reads pi's global theme, which
+ * is undefined under jiti's separate module cache (same caveat as DynamicBorder).
+ */
+function makeSelectListTheme(theme: Theme): SelectListTheme {
+  return {
+    selectedPrefix: (t: string) => theme.fg("accent", t),
+    selectedText: (t: string) => theme.fg("accent", t),
+    description: (t: string) => theme.fg("muted", t),
+    scrollInfo: (t: string) => theme.fg("dim", t),
+    noMatch: (t: string) => theme.fg("warning", t),
+  };
+}
+
+export interface SelectDialogConfig<T extends string = string> {
+  title: string;
+  items: SelectItem<T>[];
+  theme: Theme;
+  keybindings: KeybindingsManager;
+  tui?: TUI | undefined;
+  annotate?: boolean | undefined;
+  initialValue?: T | undefined;
+  maxVisible?: number | undefined;
+  timeoutMs?: number | undefined;
+  done: (result: SelectResult<T>) => void;
+}
+
+export class SelectDialog<T extends string = string> extends Container implements Focusable {
+  private mode: Mode = "list";
+  private readonly config: SelectDialogConfig<T>;
+  private readonly selectList: SelectList;
+  private readonly input = new Input();
+  private readonly frame: DialogFrame;
+  private settled = false;
+  private _focused = false;
+
+  constructor(config: SelectDialogConfig<T>) {
+    super();
+    this.config = config;
+
+    // SelectList identifies rows by `value`, which cannot disambiguate caller
+    // items with duplicate values. Pass a parallel array keyed by row number
+    // and map back on finish, so row identity is exact by construction.
+    const internalItems = config.items.map((item, index) => ({ ...item, value: String(index) }));
+    this.selectList = new SelectList(
+      internalItems,
+      Math.min(config.items.length, config.maxVisible ?? 10),
+      makeSelectListTheme(config.theme),
+    );
+    const initialIndex = config.initialValue
+      ? config.items.findIndex((item) => item.value === config.initialValue)
+      : -1;
+    if (initialIndex >= 0) this.selectList.setSelectedIndex(initialIndex);
+
+    this.selectList.onSelect = (item) => this.finish(Number(item.value), undefined);
+    this.selectList.onCancel = () => this.cancel();
+
+    // Input keeps its state across mode switches, so typed notes survive
+    // Tab-away / Tab-back.
+    this.input.onEscape = () => this.backToList();
+    this.input.onSubmit = () => this.submitAnnotation();
+
+    this.frame = new DialogFrame({
+      title: config.title,
+      theme: config.theme,
+      content: this.selectList,
+      hints: () => this.hints(),
+      tui: config.tui,
+      timeoutMs: config.timeoutMs,
+      onTimeout: () => this.cancel(),
+    });
+
+    this.applyMode();
+  }
+
+  handleInput(data: string): void {
+    const kb = this.config.keybindings;
+    if (this.mode === "annotate") {
+      if (kb.matches(data, "tui.select.cancel") || kb.matches(data, "tui.input.tab")) {
+        this.backToList();
+        return;
+      }
+      this.input.handleInput(data); // onSubmit drives save
+      this.config.tui?.requestRender();
+      return;
+    }
+    if (this.config.annotate === true && kb.matches(data, "tui.input.tab")) {
+      this.mode = "annotate";
+      this.applyMode();
+      this.config.tui?.requestRender();
+      return;
+    }
+    this.selectList.handleInput(data);
+    this.config.tui?.requestRender();
+  }
+
+  // Focusable — propagate focus to the embedded Input for IME cursor
+  // positioning (documented requirement for containers with Input children).
+  get focused(): boolean {
+    return this._focused;
+  }
+
+  set focused(value: boolean) {
+    this._focused = value;
+    if (this.mode === "annotate") this.input.focused = value;
+  }
+
+  dispose(): void {
+    this.frame.dispose();
+  }
+
+  private applyMode(): void {
+    this.frame.setExtra(this.mode === "annotate" ? this.buildAnnotateRow() : undefined);
+    this.clear();
+    this.addChild(this.frame);
+  }
+
+  private buildAnnotateRow(): Container {
+    this.input.focused = this._focused;
+    const row = new Container();
+    const selected = this.selectList.getSelectedItem();
+    row.addChild(
+      new Text(
+        this.config.theme.fg("muted", "note on ") +
+          this.config.theme.fg("accent", `"${selected?.label ?? ""}"`),
+        1,
+        0,
+      ),
+    );
+    row.addChild(this.input);
+    return row;
+  }
+
+  private hints(): string {
+    const sep = this.config.theme.fg("muted", HINT_SEPARATOR);
+    if (this.mode === "annotate") {
+      return [keyHint("tui.input.submit", "save note"), keyHint("tui.select.cancel", "back")].join(sep);
+    }
+    const hints = [keyHint("tui.select.up", "move"), keyHint("tui.select.confirm", "select")];
+    if (this.config.annotate === true) hints.push(keyHint("tui.input.tab", "note"));
+    hints.push(keyHint("tui.select.cancel", "cancel"));
+    return hints.join(sep);
+  }
+
+  private backToList(): void {
+    this.mode = "list";
+    this.input.focused = false;
+    this.applyMode();
+    this.config.tui?.requestRender();
+  }
+
+  private submitAnnotation(): void {
+    const selected = this.selectList.getSelectedItem();
+    if (selected === null) {
+      this.cancel();
+      return;
+    }
+    const annotation = this.input.getValue().trim();
+    this.finish(Number(selected.value), annotation === "" ? undefined : annotation);
+  }
+
+  private finish(rowIndex: number, annotation: string | undefined): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.frame.dispose();
+    const item = this.config.items[rowIndex];
+    if (item === undefined) {
+      this.cancel();
+      return;
+    }
+    this.config.done(
+      annotation === undefined
+        ? { kind: "choice", value: item.value, index: rowIndex }
+        : { kind: "choice", value: item.value, index: rowIndex, annotation },
+    );
+  }
+
+  private cancel(): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.frame.dispose();
+    this.config.done({ kind: "cancel" });
+  }
+}
+
+/** One-call select dialog shaped like `ctx.ui.select`: title, entries, options.
+ *
+ * String entries become items whose value is the string itself, so existing
+ * `ctx.ui.select` call sites migrate by swapping the callee.
+ *
+ * TUI-only: under RPC (and no-op print/JSON modes) this resolves as cancelled.
+ */
+export async function select<const T extends string = string>(
+  ui: WidgetsUI,
+  title: string,
+  items: readonly SelectEntry<T>[],
+  options: SelectOptions = {},
+): Promise<SelectResult<T>> {
+  const entries: SelectItem<T>[] = items.map((item) =>
+    typeof item === "string" ? { value: item as T, label: item } : item,
+  );
+  if (entries.length === 0) return { kind: "cancel" };
+  if (options.signal?.aborted) return { kind: "cancel" };
+
+  let settled = false;
+  let removeAbortListener: (() => void) | undefined;
+
+  const result = (await ui.custom<SelectResult<T>>(
+    (tui, theme, keybindings, cbDone) => {
+      const done = (result: SelectResult<T>): void => {
+        if (settled) return;
+        settled = true;
+        removeAbortListener?.();
+        cbDone(result);
+      };
+
+      const dialog = new SelectDialog<T>({
+        title,
+        items: entries,
+        theme,
+        keybindings,
+        tui,
+        annotate: options.annotate,
+        initialValue: options.initialValue as T | undefined,
+        maxVisible: options.maxVisible,
+        timeoutMs: options.timeout,
+        done,
+      });
+
+      if (options.signal !== undefined) {
+        const signal = options.signal;
+        const onAbort = (): void => done({ kind: "cancel" });
+        signal.addEventListener("abort", onAbort, { once: true });
+        removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+      }
+
+      return dialog;
+    },
+  )) as SelectResult<T> | undefined;
+
+  return result ?? { kind: "cancel" };
+}
