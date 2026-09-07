@@ -1,9 +1,12 @@
 /**
- * Shared dialog chrome: accent border, title, body, hint footer, timeout countdown.
+ * Shared dialog chrome: BoxFrame box, title, body, hint footer, timeout
+ * countdown.
  *
- * Owns no input handling — the embedding dialog routes keys and triggers
- * renders itself. The title and hint line are (re)built during `render()`, so
- * theme switches are picked up without extra invalidation bookkeeping.
+ * Composes BoxFrame (corners + side borders + inner padding, opaque in
+ * overlays) around a title/content/hints layout. Owns no input handling — the
+ * embedding dialog routes keys and triggers renders itself. The title and
+ * hint line are (re)built during `render()`, so theme switches are picked up
+ * without extra invalidation bookkeeping.
  */
 import {
   Container,
@@ -11,11 +14,11 @@ import {
   Spacer,
   Text,
   truncateToWidth,
-  visibleWidth,
   type Component,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { DynamicBorder, type Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { BoxFrame } from "./box-frame.js";
 
 export interface DialogFrameOptions {
   /** Dialog title. Styled at render time (theme-switch safe). */
@@ -35,18 +38,20 @@ export interface DialogFrameOptions {
   onTimeout?: (() => void) | undefined;
 }
 
-export class DialogFrame extends Container {
+export class DialogFrame implements Component {
   private readonly opts: DialogFrameOptions;
+  private readonly inner = new Container();
+  private readonly box: BoxFrame;
   private readonly titleText = new Text("", 1, 0);
   private readonly hintsText = new Text("", 1, 0);
-  private extra?: Component | undefined;
-  private countdownTimer?: ReturnType<typeof setInterval> | undefined;
-  private remainingSeconds?: number | undefined;
+  private extra: Component | undefined;
+  private countdownTimer: ReturnType<typeof setInterval> | undefined;
+  private remainingSeconds: number | undefined;
 
   constructor(opts: DialogFrameOptions) {
-    super();
     this.opts = opts;
     this.extra = opts.extra;
+    this.box = new BoxFrame({ theme: opts.theme, content: this.inner });
     this.rebuild();
     if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
       this.startCountdown(opts.timeoutMs);
@@ -88,19 +93,21 @@ export class DialogFrame extends Container {
   }
 
   private rebuild(): void {
-    this.clear();
-    this.addChild(new Spacer(1));
-    this.addChild(new DynamicBorder((s: string) => this.opts.theme.fg("accent", s)));
-    this.addChild(this.titleText);
-    this.addChild(new Spacer(1));
-    this.addChild(this.opts.content);
-    if (this.extra !== undefined) this.addChild(this.extra);
-    this.addChild(new Spacer(1));
-    this.addChild(this.hintsText);
-    this.addChild(new DynamicBorder((s: string) => this.opts.theme.fg("accent", s)));
+    this.inner.clear();
+    this.inner.addChild(new Spacer(1));
+    this.inner.addChild(this.titleText);
+    this.inner.addChild(new Spacer(1));
+    this.inner.addChild(this.opts.content);
+    if (this.extra !== undefined) this.inner.addChild(this.extra);
+    this.inner.addChild(new Spacer(1));
+    this.inner.addChild(this.hintsText);
   }
 
-  override render(width: number): string[] {
+  invalidate(): void {
+    this.inner.invalidate();
+  }
+
+  render(width: number): string[] {
     const title = this.opts.theme.fg("accent", this.opts.theme.bold(this.opts.title));
     const suffix =
       this.remainingSeconds !== undefined
@@ -108,16 +115,8 @@ export class DialogFrame extends Container {
         : "";
     this.titleText.setText(title + suffix);
     this.hintsText.setText(this.opts.hints());
-    // Pad every line to the full width: dialogs float over the transcript in
-    // overlays, and an unpainted cell lets the background bleed through,
-    // making the dialog read as a broken partial render.
-    return super.render(width).map((line) => padLine(line, width));
+    return this.box.render(width);
   }
-}
-
-function padLine(line: string, width: number): string {
-  const pad = width - visibleWidth(line);
-  return pad > 0 ? line + " ".repeat(pad) : line;
 }
 
 /** Persistent note row: caption line (re-evaluated each render) above an Input.

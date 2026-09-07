@@ -574,17 +574,79 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
         process.exit(1);
       }
     }
-    // every rendered line pads to the full width — overlays must not let the
-    // transcript bleed through (looked like a broken partial render otherwise)
+    // every rendered line pads to the full width, inside a full box with
+    // inner padding — overlays must not let the transcript bleed through, and
+    // content must not sit flush against the overlay edge
     const ptui = await jiti.import("@earendil-works/pi-tui");
     const padded = dv.render(70);
     if (padded.some((l) => ptui.visibleWidth(l) !== 70)) {
       console.error("FAIL viewer lines must pad to full width");
       process.exit(1);
     }
-    console.log("ok viewer lines pad to full width");
+    if (!padded[0].startsWith("┌") || !padded[padded.length - 1].startsWith("└")) {
+      console.error("FAIL dialog must draw a full box");
+      process.exit(1);
+    }
+    if (!padded.slice(1, -1).every((l) => l.startsWith("│ "))) {
+      console.error("FAIL dialog content needs side borders + inner padding");
+      process.exit(1);
+    }
+    console.log("ok viewer lines pad to full width inside a full box");
     dv.dispose();
     console.log("ok demo session runs real read-only tools end-to-end");
+  }
+
+  // --- BoxFrame / AnsiLines ---
+  const { AnsiLines, BoxFrame } = await jiti.import("./src/box-frame.ts");
+  const ptui0 = await jiti.import("@earendil-works/pi-tui");
+  {
+    const content = { render: () => ["hello", "x".repeat(200), ""], invalidate: () => {} };
+    const box = new BoxFrame({ theme, content });
+    const out = box.render(30);
+    if (!out[0].startsWith("┌") || !out[out.length - 1].startsWith("└")) {
+      console.error("FAIL BoxFrame corners");
+      process.exit(1);
+    }
+    if (out.some((l) => ptui0.visibleWidth(l) !== 30)) {
+      console.error("FAIL BoxFrame width exactness:", out.map(ptui0.visibleWidth));
+      process.exit(1);
+    }
+    if (!out[1].includes("│ hello") || !out[1].trimEnd().endsWith("│")) {
+      console.error("FAIL BoxFrame padding/walls:", JSON.stringify(out[1]));
+      process.exit(1);
+    }
+    if (ptui0.visibleWidth(out[2]) !== 30 || !out[2].includes("│")) {
+      console.error("FAIL BoxFrame overlong line must truncate ANSI-safely");
+      process.exit(1);
+    }
+    const round = new BoxFrame({ theme, content, rounded: true });
+    if (!round.render(30)[0].startsWith("╭")) {
+      console.error("FAIL BoxFrame rounded corners");
+      process.exit(1);
+    }
+    const styled = { render: () => [theme.fg("error", "bad")], invalidate: () => {} };
+    const bgBox = new BoxFrame({
+      theme,
+      content: styled,
+      bg: (s) => `\u001b[44m${s}\u001b[0m`,
+    });
+    if (!bgBox.render(20)[1].includes("\u001b[44m")) {
+      console.error("FAIL BoxFrame bg fill should paint the inner area");
+      process.exit(1);
+    }
+    let calls = 0;
+    const lines = new AnsiLines({ lines: () => { calls++; return ["a".repeat(50), "ok"]; } });
+    const aout = lines.render(20);
+    if (aout.some((l) => ptui0.visibleWidth(l) !== 20) || !aout[1].startsWith("ok")) {
+      console.error("FAIL AnsiLines width contract");
+      process.exit(1);
+    }
+    lines.render(20);
+    if (calls !== 2) {
+      console.error("FAIL AnsiLines must re-read lines each render");
+      process.exit(1);
+    }
+    console.log("ok BoxFrame corners/width/truncate/rounded/bg + AnsiLines bridge");
   }
 
   console.log("\nall smoke tests passed");
