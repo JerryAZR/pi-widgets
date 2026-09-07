@@ -343,6 +343,9 @@ class MultiList<T extends string> implements Component {
       const num = `${String(i + 1).padStart(numWidth)}.`;
 
       if (this.hasNote && i === this.items.length) {
+        // Breathing room: the note is not a regular selection and should read
+        // as separate from the list.
+        if (this.items.length > 0) lines.push("");
         // Deliberately unnumbered: the note is not a regular selection.
         const marker = this.noteOn() ? this.theme.fg("success", "[x]") : this.theme.fg("dim", "[ ]");
         let line = `${pointer}${marker} ${this.theme.fg("muted", NOTE_LABEL)}`;
