@@ -533,6 +533,49 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     console.log("ok SessionViewer render/scroll/steer/stop/dispose/close");
   }
 
+  // --- demo extension integration: real read-only tools in the fake session ---
+  {
+    const { FakeAgentSession } = await jiti.import("./examples/subagent-demo/index.ts");
+    const session = new FakeAgentSession(0); // no artificial delays
+    const output = await session.run("survey the repo");
+    const toolCalls = session.messages
+      .filter((m) => m.role === "assistant")
+      .flatMap((m) => m.content)
+      .filter((b) => b.type === "toolCall")
+      .map((b) => b.toolName);
+    if (toolCalls.join(",") !== "find,read,grep,ls") {
+      console.error("FAIL demo should run all four read-only tools:", toolCalls);
+      process.exit(1);
+    }
+    const toolResults = session.messages.filter((m) => m.role === "toolResult");
+    if (toolResults.length !== 4 || toolResults.some((m) => m.isError === true)) {
+      console.error("FAIL demo tool results:", toolResults.length);
+      process.exit(1);
+    }
+    if (!/\d+ files/.test(output) || !/\d+ matches/.test(output)) {
+      console.error("FAIL demo summary should quote real numbers:", output);
+      process.exit(1);
+    }
+    const dv = new SessionViewer({
+      title: "T",
+      source: session,
+      theme,
+      keybindings: kb,
+      tui: { requestRender() {} },
+      done: () => {},
+      maxBodyLines: 40,
+    });
+    const rendered = dv.render(70).join("\n");
+    for (const needle of ["▸ find", "▸ read", "▸ grep", "▸ ls", "⎿ "]) {
+      if (!rendered.includes(needle)) {
+        console.error(`FAIL demo viewer missing ${needle}`);
+        process.exit(1);
+      }
+    }
+    dv.dispose();
+    console.log("ok demo session runs real read-only tools end-to-end");
+  }
+
   console.log("\nall smoke tests passed");
 })().catch((e) => {
   console.error("FAIL:", e.message);

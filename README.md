@@ -235,10 +235,12 @@ loads extensions through jiti — so the loop is: edit `src/`, restart pi (or
 register the path in your `settings.json` `extensions` for `/reload`), try
 again. No build step.
 
-A second example demonstrates the streaming blocks against a fake in-process
-subagent backend (canned script + timers; a real backend binds the same
-widgets to an SDK `AgentSession` — `subscribe`/`messages` satisfy the seam
-structurally):
+A second example demonstrates the streaming blocks with **pi's real read-only
+tools**: the scripted session (no model, no tokens) executes `find` / `read` /
+`grep` / `ls` against your actual cwd and records genuine calls and results in
+the transcript, so both the tool card and the live viewer show real tool-call
+rendering. A real backend binds the same widgets to an SDK `AgentSession` —
+`subscribe`/`messages` satisfy the seam structurally:
 
 ```bash
 pi -e ./examples/subagent-demo/index.ts

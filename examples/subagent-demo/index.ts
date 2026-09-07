@@ -1,21 +1,23 @@
 /**
  * Minimal subagent demo extension for pi-widgets' streaming UI.
  *
- * The backend is a fake in-process session (canned script + timers) that
- * implements LiveSessionSource. A real extension binds the very same widgets
- * to an SDK AgentSession — `session.subscribe(cb)` / `session.messages`
- * satisfy the seam structurally (this is how pi-subagent-tools runs its
- * subagents).
+ * The backend is a scripted in-process session — no model, no agent loop — but
+ * the four read-only tools (find, read, grep, ls) are pi's REAL tool
+ * implementations, executed against your actual cwd. So the transcript that
+ * the StreamCard and SessionViewer render contains genuine tool calls and
+ * results, and the demo shows exactly how tool-call rendering looks without
+ * needing auth or tokens. A real backend (e.g. pi-subagent-tools) binds the
+ * very same widgets to an SDK AgentSession — `session.subscribe(cb)` /
+ * `session.messages` satisfy the seam structurally.
  *
  * Try it:
- *   - ask the model to "use demo_agent to summarize auth" — the tool card is a
- *     StreamCard: spinner + activity + live tail while running, markdown when
- *     finished; ctrl+o toggles expanded/collapsed
+ *   - ask the model to "use demo_agent to survey the repo" — the tool card is
+ *     a StreamCard: spinner + activity + live tail while running, markdown
+ *     when finished; ctrl+o toggles expanded/collapsed
  *   - /demo-view — opens a SessionViewer overlay on the most recent session
  *     while it runs or after it finished; `s` steers, `x` stops, esc closes
  *
- * Not a shipping implementation: the script is fake and nothing here talks to
- * a model. It exists so the widgets can be seen in action.
+ * Not a shipping implementation: the orchestration is a canned script.
  */
 import type {
   AgentToolResult,
@@ -25,9 +27,15 @@ import type {
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { defineTool } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import {
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  defineTool,
+} from "@earendil-works/pi-coding-agent";
 import { Text, type Component } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import {
   SessionViewer,
   StreamCard,
@@ -41,8 +49,17 @@ interface DemoDetails {
   turns?: number;
 }
 
-/** Fake in-process "agent session": canned script, mutable message array. */
-class FakeAgentSession implements LiveSessionSource {
+const cwd = process.cwd();
+
+// pi's real read-only tools, local-filesystem backed. The script executes
+// them directly (no model); the tools never touch their ExtensionContext.
+const findTool = createFindToolDefinition(cwd);
+const readTool = createReadToolDefinition(cwd);
+const grepTool = createGrepToolDefinition(cwd);
+const lsTool = createLsToolDefinition(cwd);
+
+/** Scripted in-process "agent session": real tool calls, canned orchestration. */
+export class FakeAgentSession implements LiveSessionSource {
   readonly messages: ViewerMessage[] = [];
   /** One-line event log feeding the tool card's tail window. */
   readonly events: string[] = [];
@@ -51,6 +68,9 @@ class FakeAgentSession implements LiveSessionSource {
   turnCount = 0;
   private readonly listeners = new Set<() => void>();
   private stopped = false;
+  private nextToolCallId = 1;
+
+  constructor(private readonly stepDelayMs = 90) {}
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -69,7 +89,8 @@ class FakeAgentSession implements LiveSessionSource {
   }
 
   private alive(): Promise<boolean> {
-    return new Promise((resolve) => setTimeout(() => resolve(!this.stopped), 90));
+    if (this.stepDelayMs === 0) return Promise.resolve(!this.stopped);
+    return new Promise((resolve) => setTimeout(() => resolve(!this.stopped), this.stepDelayMs));
   }
 
   private async streamText(message: ViewerMessage, full: string, chunk = 16): Promise<void> {
@@ -91,7 +112,47 @@ class FakeAgentSession implements LiveSessionSource {
     return message;
   }
 
-  /** Run the canned script; resolves with the final output text. */
+  /** Run one of the real tools and record the call + result in the transcript. */
+  private async callTool(
+    toolName: "find" | "read" | "grep" | "ls",
+    params: Record<string, unknown>,
+  ): Promise<string> {
+    const tool =
+      toolName === "find" ? findTool : toolName === "read" ? readTool : toolName === "grep" ? grepTool : lsTool;
+    const toolCallId = `tc-${toolName}-${this.nextToolCallId++}`;
+    this.assistant().content.push({
+      type: "toolCall",
+      toolCallId,
+      toolName,
+      arguments: params,
+    });
+    this.activity = `${toolName} ${Object.values(params)[0] ?? ""}`.trim();
+    this.notify(this.activity);
+    await this.alive();
+    let result: AgentToolResult<unknown>;
+    try {
+      // The read-only tools never touch their ExtensionContext — pass a stub.
+      result = await tool.execute(toolCallId, params as never, undefined, undefined, undefined as never);
+    } catch (error) {
+      // Thrown tool errors become isError results — also demos error rendering.
+      const text = error instanceof Error ? error.message : String(error);
+      this.messages.push({ role: "toolResult", content: [{ type: "text", text }], isError: true });
+      this.turnCount++;
+      return text;
+    }
+    const text = result.content
+      .filter((block) => block.type === "text")
+      .map((block) => (block as { text: string }).text)
+      .join("\n");
+    this.messages.push({
+      role: "toolResult",
+      content: text === "" ? [] : [{ type: "text", text }],
+    });
+    this.turnCount++;
+    return text;
+  }
+
+  /** Run the canned script; resolves with the final markdown summary. */
   async run(task: string): Promise<string> {
     this.messages.push({ role: "user", content: [{ type: "text", text: task }] });
     this.notify(`> ${task}`);
@@ -101,30 +162,43 @@ class FakeAgentSession implements LiveSessionSource {
     let message = this.assistant();
     message.content.push({ type: "thinking", text: "planning" });
     this.activity = "responding";
-    await this.streamText(message, `Looking into **${task}** — checking the sources first.`);
+    await this.streamText(message, `Surveying the repo for **${task}** — real tools, scripted agent.`);
 
-    message = this.assistant();
-    message.content.push({
-      type: "toolCall",
-      toolCallId: "tc-read-1",
-      toolName: "read",
-      arguments: { path: "src/auth.ts" },
-    });
-    this.activity = "reading src/auth.ts";
-    this.notify("read src/auth.ts");
-    for (let i = 0; i < 6 && !this.stopped; i++) await this.alive();
+    // find → real glob search under src/ (results are relative to src/)
+    const findText = await this.callTool("find", { pattern: "*.ts", path: "src", limit: 20 });
     if (this.stopped) return this.abort();
-    this.messages.push({
-      role: "toolResult",
-      content: [{ type: "text", text: "84 lines — JWT issue + refresh rotation" }],
-    });
-    this.turnCount++;
-    this.notify("⎿ 84 lines");
+    const found =
+      findText
+        .split("\n")
+        .map((l) => l.trim().replace(/^[-*]\s*/, ""))
+        .find((l) => /^[\w./-]+\.(ts|js|md|json)$/.test(l)) ?? undefined;
+    const firstFile = found !== undefined ? `src/${found}` : "README.md";
+    this.notify(`⎿ ${countLines(findText)} files`);
+
+    // read → real file read (first find hit, or README fallback)
+    const readText = await this.callTool("read", { path: firstFile, limit: 40 });
+    if (this.stopped) return this.abort();
+    this.notify(`⎿ ${countLines(readText)} lines`);
+
+    // grep → real content search
+    const grepText = await this.callTool("grep", { pattern: "export", path: "src", limit: 15 });
+    if (this.stopped) return this.abort();
+    this.notify(`⎿ ${countLines(grepText)} matches`);
+
+    // ls → real directory listing
+    const lsText = await this.callTool("ls", { path: "." });
+    if (this.stopped) return this.abort();
+    this.notify(`⎿ ${countLines(lsText)} entries`);
 
     message = this.assistant();
     this.activity = "writing summary";
     const summary =
-      "## Summary\n\n- auth is **JWT-based** with refresh rotation\n- sessions persist to the `session` table\n\nDone.";
+      "## Summary\n\n" +
+      `- \`find *.ts\` under src: **${countLines(findText)} files**\n` +
+      `- \`read ${firstFile}\`: **${countLines(readText)} lines**\n` +
+      `- \`grep export\` under src: **${countLines(grepText)} matches**\n` +
+      `- \`ls .\`: **${countLines(lsText)} entries**\n\n` +
+      "Done — every call above was a real read-only tool execution.";
     await this.streamText(message, summary);
     this.activity = "done";
     return summary;
@@ -146,6 +220,10 @@ class FakeAgentSession implements LiveSessionSource {
   }
 }
 
+function countLines(text: string): number {
+  return text.split("\n").filter((l) => l.trim() !== "").length;
+}
+
 /** Sessions in creation order; the viewer command watches the latest. */
 const sessions: FakeAgentSession[] = [];
 
@@ -160,7 +238,7 @@ const demoAgentTool = defineTool({
   name: "demo_agent",
   label: "Demo subagent",
   description:
-    "Demo subagent that streams a canned script into a pi-widgets StreamCard. Returns a fake summary.",
+    "Demo subagent that surveys the repo with the real read-only tools (find/read/grep/ls), streaming into a pi-widgets StreamCard. Returns a summary.",
   parameters: Type.Object({
     task: Type.String({ description: "What to ask the demo subagent" }),
   }),
