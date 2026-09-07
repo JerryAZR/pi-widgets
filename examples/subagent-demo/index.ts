@@ -49,6 +49,7 @@ async function openViewer(
         done: () => done(undefined),
         onStop: () => target.stop(),
         onSteer: (message) => void target.steer(message),
+        maxBodyLines: 24, // fits a 40-row terminal inside the 85% overlay
       });
       // dispose detaches the viewer's session subscription when the
       // overlay is torn down.

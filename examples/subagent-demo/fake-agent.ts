@@ -46,7 +46,7 @@ export class FakeAgentSession implements LiveSessionSource {
   private stopped = false;
   private nextToolCallId = 1;
 
-  constructor(private readonly stepDelayMs = 150) {}
+  constructor(private readonly stepDelayMs = 200) {}
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -77,7 +77,7 @@ export class FakeAgentSession implements LiveSessionSource {
     return true;
   }
 
-  private async streamText(message: ViewerMessage, full: string, chunk = 16): Promise<void> {
+  private async streamText(message: ViewerMessage, full: string, chunk = 8): Promise<void> {
     const block = { type: "text" as const, text: "" };
     message.content.push(block);
     this.notify(`text: ${full.slice(0, 40).trim()}…`);
@@ -183,17 +183,18 @@ export class FakeAgentSession implements LiveSessionSource {
     const findingsBlock = { type: "text" as const, text: "### Findings\n\n" };
     findings.content.push(findingsBlock);
     const reviewLines = [
-      ...grepText.split("\n").filter((l) => l.includes(":")).slice(0, 6),
+      ...grepText.split("\n").filter((l) => l.includes(":")).slice(0, 10),
       ...findText
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l !== "" && !l.startsWith("["))
-        .slice(0, 4)
+        .slice(0, 8)
         .map((l) => `src/${l}`),
-      ...lsText.split("\n").map((l) => l.trim()).filter((l) => l !== "").slice(0, 4),
+      ...lsText.split("\n").map((l) => l.trim()).filter((l) => l !== "").slice(0, 8),
     ];
-    for (const line of reviewLines) {
+    for (const [i, line] of reviewLines.entries()) {
       if (this.stopped) return this.abort();
+      this.activity = `reviewing ${i + 1}/${reviewLines.length}`;
       findingsBlock.text += `${line}\n`;
       this.notify(line.length > 60 ? `${line.slice(0, 57)}…` : line);
       // eslint-disable-next-line no-await-in-loop

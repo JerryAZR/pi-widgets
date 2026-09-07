@@ -162,7 +162,7 @@ export class SessionViewer {
 
   private hints(): string {
     const theme = this.opts.theme;
-    const pairs: Array<[string, string]> = [["↑↓", "scroll"]];
+    const pairs: Array<[string, string]> = [["↑↓/pgup·pgdn", "scroll"], ["home/end", "jump"]];
     if (this.opts.onSteer !== undefined) pairs.push(["s", "steer"]);
     if (this.opts.onStop !== undefined) pairs.push(["x", "stop"]);
     pairs.push(["esc", "close"]);

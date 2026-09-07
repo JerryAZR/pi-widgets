@@ -11,6 +11,7 @@ import {
   Spacer,
   Text,
   truncateToWidth,
+  visibleWidth,
   type Component,
   type TUI,
 } from "@earendil-works/pi-tui";
@@ -107,8 +108,16 @@ export class DialogFrame extends Container {
         : "";
     this.titleText.setText(title + suffix);
     this.hintsText.setText(this.opts.hints());
-    return super.render(width);
+    // Pad every line to the full width: dialogs float over the transcript in
+    // overlays, and an unpainted cell lets the background bleed through,
+    // making the dialog read as a broken partial render.
+    return super.render(width).map((line) => padLine(line, width));
   }
+}
+
+function padLine(line: string, width: number): string {
+  const pad = width - visibleWidth(line);
+  return pad > 0 ? line + " ".repeat(pad) : line;
 }
 
 /** Persistent note row: caption line (re-evaluated each render) above an Input.

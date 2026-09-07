@@ -574,6 +574,15 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
         process.exit(1);
       }
     }
+    // every rendered line pads to the full width — overlays must not let the
+    // transcript bleed through (looked like a broken partial render otherwise)
+    const ptui = await jiti.import("@earendil-works/pi-tui");
+    const padded = dv.render(70);
+    if (padded.some((l) => ptui.visibleWidth(l) !== 70)) {
+      console.error("FAIL viewer lines must pad to full width");
+      process.exit(1);
+    }
+    console.log("ok viewer lines pad to full width");
     dv.dispose();
     console.log("ok demo session runs real read-only tools end-to-end");
   }
