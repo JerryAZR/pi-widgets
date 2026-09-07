@@ -239,8 +239,12 @@ A second example demonstrates the streaming blocks with **pi's real read-only
 tools**: the scripted session (no model, no tokens) executes `find` / `read` /
 `grep` / `ls` against your actual cwd and records genuine calls and results in
 the transcript, so both the tool card and the live viewer show real tool-call
-rendering. A real backend binds the same widgets to an SDK `AgentSession` —
-`subscribe`/`messages` satisfy the seam structurally:
+rendering. The example is structured for reference: `tool-card.ts` (the StreamCard
+renderResult wiring), `fleet-widget.ts` (the belowEditor widget +
+↓-activation, generic over rows), `index.ts` (composition + the
+SessionViewer overlay mount), and `fake-agent.ts` (the throwaway scripted
+backend — swap it for an SDK `AgentSession`, which satisfies the same seam
+structurally):
 
 ```bash
 pi -e ./examples/subagent-demo/index.ts

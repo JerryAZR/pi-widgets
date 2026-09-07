@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "esModuleInterop": true
   },
-  "include": ["index.ts", "../../src"]
+  "include": ["*.ts", "../../src"]
 }

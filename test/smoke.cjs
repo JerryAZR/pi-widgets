@@ -535,7 +535,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
 
   // --- demo extension integration: real read-only tools in the fake session ---
   {
-    const { FakeAgentSession } = await jiti.import("./examples/subagent-demo/index.ts");
+    const { FakeAgentSession } = await jiti.import("./examples/subagent-demo/fake-agent.ts");
     const session = new FakeAgentSession(0); // no artificial delays
     const output = await session.run("survey the repo");
     const toolCalls = session.messages
