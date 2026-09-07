@@ -50,6 +50,11 @@ export function installFleetWidget<T extends FleetRow>(
     const current = rows();
     if (theme === undefined || current.length === 0) return [];
     const lines: string[] = [];
+    // Hint sits ABOVE the rows: it says "press ↓ from the prompt above to
+    // reach the list below" — below the rows it would point at the footer.
+    if (!active) {
+      lines.push(theme.fg("muted", "  ↓ watch live (enter to open)"));
+    }
     for (const [i, row] of current.entries()) {
       const pointer = active && i === cursor ? theme.fg("accent", "❯ ") : "  ";
       const glyph = row.running
@@ -60,9 +65,6 @@ export function installFleetWidget<T extends FleetRow>(
       const label = theme.fg("toolTitle", opts.label) + theme.fg("dim", ` · ${row.task}`);
       const status = theme.fg("muted", ` — ${row.activity}`);
       lines.push(truncateToWidth(`${pointer}${glyph} ${label}${status}`, width));
-    }
-    if (!active) {
-      lines.push(theme.fg("muted", "  ↓ watch live (enter to open)"));
     }
     return lines;
   };
