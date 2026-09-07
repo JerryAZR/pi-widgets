@@ -112,3 +112,48 @@ export interface WidgetsUI {
     },
   ): Promise<R>;
 }
+
+// --- Live session viewer ----------------------------------------------
+// Structural subset of pi-ai message shapes — only what rendering needs.
+// An SDK AgentSession's `messages` satisfies these shapes structurally; no
+// pi-ai import is required, so fakes and remote adapters type-check too.
+
+export interface ViewerTextBlock {
+  type: "text";
+  text: string;
+}
+
+export interface ViewerThinkingBlock {
+  type: "thinking";
+  text: string;
+}
+
+export interface ViewerToolCallBlock {
+  type: "toolCall";
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+}
+
+export type ViewerContentBlock =
+  | ViewerTextBlock
+  | ViewerThinkingBlock
+  | ViewerToolCallBlock;
+
+export interface ViewerMessage {
+  role: "user" | "assistant" | "toolResult";
+  content: ViewerContentBlock[];
+  /** toolResult messages only. */
+  isError?: boolean;
+}
+
+/** Anything that looks like a live in-process session.
+ *
+ *  `messages` is read synchronously at render time (mutating it in place is
+ *  the streaming protocol); `subscribe` fires on any change. An SDK
+ *  AgentSession binds directly; a fake or remote session that mimics the
+ *  shape works without adapters. */
+export interface LiveSessionSource {
+  readonly messages: readonly ViewerMessage[];
+  subscribe(listener: () => void): () => void;
+}

@@ -37,7 +37,14 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   pac.initTheme("dark"); // keyHint() needs the host-initialized global theme
   const { SelectDialog } = await jiti.import("./src/select.ts");
 
-  const theme = { fg: (_c, t) => t, bg: (_c, t) => t, bold: (t) => t };
+  const theme = {
+    fg: (_c, t) => t,
+    bg: (_c, t) => t,
+    bold: (t) => t,
+    italic: (t) => t,
+    underline: (t) => t,
+    strikethrough: (t) => t,
+  };
   const kb = {
     matches: (data, id) =>
       (id === "tui.select.cancel" && data === "\x1b") ||
@@ -299,6 +306,232 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     values: [],
     indexes: [],
   });
+
+  // --- LiveLog ---
+  const { LiveLog } = await jiti.import("./src/live-log.ts");
+  {
+    const log = new LiveLog({ theme, visibleLines: 3, bufferLines: 5 });
+    for (let i = 1; i <= 10; i++) log.push(`line ${i}`);
+    if (log.lineCount !== 5 || log.droppedCount !== 5) {
+      console.error("FAIL ring buffer bounds:", log.lineCount, log.droppedCount);
+      process.exit(1);
+    }
+    let out = log.render(40);
+    if (out.length !== 3 || !out[2].includes("line 10") || !out[0].includes("line 8")) {
+      console.error("FAIL follow shows tail:", JSON.stringify(out));
+      process.exit(1);
+    }
+    log.scrollBy(-1); // break follow
+    out = log.render(40);
+    if (log.follow || !out[2].includes("line 9") || !out[0].includes("line 7")) {
+      console.error("FAIL scroll-up breaks follow:", JSON.stringify(out));
+      process.exit(1);
+    }
+    log.scrollBy(-99); // to top of buffer
+    out = log.render(40);
+    if (log.follow || !out[0].includes("+5 earlier lines")) {
+      console.error("FAIL dropped-lines marker:", JSON.stringify(out));
+      process.exit(1);
+    }
+    log.scrollBy(99); // back to bottom
+    if (!log.follow || !log.render(40)[2].includes("line 10")) {
+      console.error("FAIL bottom re-enables follow");
+      process.exit(1);
+    }
+    const pad = new LiveLog({ theme, visibleLines: 4 });
+    pad.push("only one line");
+    if (pad.render(40).length !== 4) {
+      console.error("FAIL height stays fixed via padding");
+      process.exit(1);
+    }
+    console.log("ok LiveLog follow/break/marker/padding");
+  }
+
+  // --- StreamCard ---
+  const { StreamCard } = await jiti.import("./src/stream-card.ts");
+  {
+    const card = new StreamCard({
+      title: "demo_agent",
+      theme,
+      visibleLines: 2,
+      detail: () => "turn 3",
+    });
+    card.setActivity("reading src/auth.ts");
+    card.push("read src/auth.ts");
+    card.push("84 lines");
+    card.setExpanded(true);
+    let out = card.render(60);
+    if (out.length !== 4) {
+      console.error("FAIL running height = header + activity + window:", out.length);
+      process.exit(1);
+    }
+    if (!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(out[0]) || !out[0].includes("demo_agent") || !out[0].includes("turn 3")) {
+      console.error("FAIL running header:", JSON.stringify(out[0]));
+      process.exit(1);
+    }
+    if (!out[1].includes("reading src/auth.ts") || !out[2].includes("read src/auth.ts")) {
+      console.error("FAIL activity + tail:", JSON.stringify(out));
+      process.exit(1);
+    }
+    card.setExpanded(false);
+    out = card.render(60);
+    if (out.length !== 2 || !out[1].includes("reading src/auth.ts")) {
+      console.error("FAIL collapsed running card = header + activity:", JSON.stringify(out));
+      process.exit(1);
+    }
+    card.setExpanded(true);
+    card.finish({ markdown: "## Summary\n\n- done", detail: "done · 2 turns" });
+    out = card.render(60);
+    if (!out[0].includes("✓") || !out[0].includes("done · 2 turns")) {
+      console.error("FAIL finished header:", JSON.stringify(out[0]));
+      process.exit(1);
+    }
+    if (!out.join("\n").includes("Summary") || out.some((l) => l.includes("84 lines"))) {
+      console.error("FAIL final markdown replaces tail:", JSON.stringify(out));
+      process.exit(1);
+    }
+    card.setExpanded(false);
+    out = card.render(60);
+    if (out.length !== 2 || !out[1].includes("Summary")) {
+      console.error("FAIL collapsed final = preview line:", JSON.stringify(out));
+      process.exit(1);
+    }
+    // replay-from-details: fresh card + immediate finish renders the same final state
+    const replay = new StreamCard({ title: "demo_agent", theme });
+    replay.setExpanded(false);
+    replay.finish({ markdown: "## Summary\n\n- done", detail: "done · 2 turns" });
+    if (replay.render(60).join("\n") !== out.join("\n")) {
+      console.error("FAIL replay card must match finished card");
+      process.exit(1);
+    }
+    // error glyph
+    const err = new StreamCard({ title: "x", theme });
+    err.finish({ status: "error" });
+    if (!err.render(40)[0].includes("✗")) {
+      console.error("FAIL error glyph");
+      process.exit(1);
+    }
+    console.log("ok StreamCard live/collapsed/final/replay/glyphs");
+  }
+
+  // --- SessionViewer ---
+  const { SessionViewer } = await jiti.import("./src/session-viewer.ts");
+  {
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "summarize auth" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", text: "hmm" },
+          { type: "text", text: "Checking **auth** now." },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "toolCall", toolCallId: "tc1", toolName: "read", arguments: { path: "src/auth.ts" } },
+        ],
+      },
+      { role: "toolResult", content: [{ type: "text", text: "42 lines" }], isError: false },
+    ];
+    const listeners = new Set();
+    const source = {
+      messages,
+      subscribe(l) {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+    let renders = 0;
+    let closed = false;
+    let steered = undefined;
+    let stopped = false;
+    const makeViewer = (bodyLines = 30) =>
+      new SessionViewer({
+        title: "T",
+        source,
+        theme,
+        keybindings: kb,
+        tui: { requestRender: () => renders++ },
+        done: () => {
+          closed = true;
+        },
+        onSteer: (m) => {
+          steered = m;
+        },
+        onStop: () => {
+          stopped = true;
+        },
+        maxBodyLines: bodyLines,
+      });
+    let v = makeViewer(30); // tall enough to show the whole transcript
+    v.focused = true;
+    const full = v.render(70).join("\n");
+    for (const needle of ["> summarize auth", "· thinking", "auth", "read", "⎿ 42 lines"]) {
+      if (!full.includes(needle)) {
+        console.error(`FAIL viewer missing ${JSON.stringify(needle)}:`, JSON.stringify(full));
+        process.exit(1);
+      }
+    }
+    // scroll up breaks follow; End re-enables it (small window forces scrollability)
+    const sv = makeViewer(4);
+    const tailWindow = sv.render(70).join("\n");
+    sv.handleInput("\x1b[A");
+    const scrolled = sv.render(70).join("\n");
+    if (scrolled === tailWindow) {
+      console.error("FAIL scroll-up should move the window");
+      process.exit(1);
+    }
+    sv.handleInput("\x1b[F"); // End
+    if (sv.render(70).join("\n") !== tailWindow) {
+      console.error("FAIL End should restore the tail window");
+      process.exit(1);
+    }
+    sv.dispose();
+    // steering composer: s opens, text types, enter submits and closes
+    v.handleInput("s");
+    if (!v.render(70).join("\n").includes("steer message")) {
+      console.error("FAIL composer should be visible");
+      process.exit(1);
+    }
+    v.handleInput("hi there");
+    v.handleInput("\r");
+    if (steered !== "hi there") {
+      console.error("FAIL onSteer payload:", steered);
+      process.exit(1);
+    }
+    if (v.render(70).join("\n").includes("steer message")) {
+      console.error("FAIL composer should close after submit");
+      process.exit(1);
+    }
+    // stop key
+    v.handleInput("x");
+    if (!stopped) {
+      console.error("FAIL x should call onStop");
+      process.exit(1);
+    }
+    // source changes drive requestRender until dispose
+    const before = renders;
+    for (const l of [...listeners]) l();
+    if (renders !== before + 1) {
+      console.error("FAIL subscription should requestRender");
+      process.exit(1);
+    }
+    v.dispose();
+    for (const l of [...listeners]) l();
+    if (renders !== before + 1) {
+      console.error("FAIL dispose should unsubscribe");
+      process.exit(1);
+    }
+    // esc closes
+    v = makeViewer();
+    v.handleInput("\x1b");
+    if (!closed) {
+      console.error("FAIL esc should close");
+      process.exit(1);
+    }
+    console.log("ok SessionViewer render/scroll/steer/stop/dispose/close");
+  }
 
   console.log("\nall smoke tests passed");
 })().catch((e) => {

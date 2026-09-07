@@ -132,6 +132,85 @@ component), per-item `tone: "danger"`, and 1–9 quick-select in list mode —
 mode-scoped, so digits typed in the note are always text. The text caret in
 the note input is visible only while the input is focused.
 
+## Streaming UI — subagent cards and live sessions
+
+Building blocks for long-running work (subagents, watchers, any tool that
+streams). They know nothing about agent backends: a `StreamCard` doesn't care
+whether chunks come from an SDK `AgentSession`, child stdout, or a file tail,
+and a `SessionViewer` binds to anything that looks like a live session.
+
+### LiveLog — bounded autoscrolling pane
+
+The primitive: a ring buffer with follow-the-tail semantics. While following,
+the window shows the last `visibleLines` lines; scrolling up breaks follow;
+landing back on the bottom re-enables it. `render()` always returns exactly
+`visibleLines` rows (padded), so an embedding card keeps a stable height while
+content streams. Lines evicted by the ring buffer surface as a
+"… +N earlier lines" marker when you scroll to the top.
+
+### StreamCard — a generic live tool card
+
+Designed to be returned from a custom tool's `renderResult` while the tool
+streams (`options.isPartial === true`) and after it finishes — including the
+transcript-rebuild case (`/resume`), where it is reconstructible from the
+persisted `details` alone (construct + `finish()`).
+
+Layout borrows the polished parts of real subagent UIs: spinner + title +
+live detail in the header, a `⎿ activity` one-liner, a fixed-height tail
+window while running expanded (the card never jumps mid-run), and a
+markdown finalizer — collapsed shows a one-line preview, expanded the full
+output (optionally capped with a `… +N lines` row). End states get distinct
+glyphs: `✓` done, `✗` error, `■` stopped. The spinner frame is derived from
+the wall clock at render time — stateless, no timers, nothing to clean up;
+re-render cadence belongs to the consumer (typically the tool's throttled
+`onUpdate`).
+
+```typescript
+renderResult: (result, options, theme, context) => {
+  // one mutable card per tool call, driven by renderResult; sync from
+  // context.state or an extension-owned map keyed by context.toolCallId
+  card.setTheme(theme);          // re-invoked on theme switches
+  card.setExpanded(options.expanded);
+  card.setActivity(backend.activity);
+  card.push(backend.nextEvents());
+  if (result.details?.final) card.finish({ markdown: result.details.output });
+  return card;
+}
+```
+
+### SessionViewer — watch a live session
+
+Overlay for watching an in-process session: assistant text through markdown,
+compact `▸ tool args…` / `⎿ result` lines, per-message render caching (the
+streaming tail message always renders fresh), and follow-the-tail scrolling
+with the same scroll-up-breaks / bottom-re-enables semantics. Optional `s`
+steering composer and `x` stop are injected callbacks — the viewer never
+decides delivery semantics.
+
+It binds to a `LiveSessionSource`: anything exposing `messages` (a plain
+array of pi-shaped messages, mutated in place while streaming) and
+`subscribe`. An SDK `AgentSession` satisfies this structurally
+(`session.subscribe(cb)` / `session.messages`), so subagent backends bind
+without adapters; fakes and remote sessions that mimic the shape work too.
+
+```typescript
+await ctx.ui.custom<undefined>(
+  (tui, theme, keybindings, done) => {
+    const viewer = new SessionViewer({
+      title: "subagent", source: session, theme, keybindings, tui,
+      done: () => done(undefined),
+      onStop: () => session.abort(),
+      onSteer: (message) => deliverSomehow(message),
+    });
+    return Object.assign(viewer, { dispose: () => viewer.dispose() });
+  },
+  { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
+);
+```
+
+`markdownThemeFromTheme(theme)` maps pi's standard markdown color tokens onto
+pi-tui's `MarkdownTheme` without touching pi's module-global theme singletons.
+
 ## Versioning vs. pi
 
 pi bundles its core packages, so this library declares them as `peerDependencies`
@@ -155,6 +234,19 @@ The showcase imports library source directly (`../../src/index.ts`), and pi
 loads extensions through jiti — so the loop is: edit `src/`, restart pi (or
 register the path in your `settings.json` `extensions` for `/reload`), try
 again. No build step.
+
+A second example demonstrates the streaming blocks against a fake in-process
+subagent backend (canned script + timers; a real backend binds the same
+widgets to an SDK `AgentSession` — `subscribe`/`messages` satisfy the seam
+structurally):
+
+```bash
+pi -e ./examples/subagent-demo/index.ts
+```
+
+Ask the model to use `demo_agent`, then run `/demo-view` while it runs (or
+after) to watch the session live — steer with `s`, stop with `x`. The tool
+card is a `StreamCard`; the overlay is a `SessionViewer`.
 
 ## Development
 

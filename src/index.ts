@@ -26,11 +26,17 @@
 
 // Types
 export type {
+  LiveSessionSource,
   MultiSelectResult,
   SelectEntry,
   SelectItem,
   SelectOptions,
   SelectResult,
+  ViewerContentBlock,
+  ViewerMessage,
+  ViewerTextBlock,
+  ViewerThinkingBlock,
+  ViewerToolCallBlock,
   WidgetDialogOptions,
   WidgetsUI,
 } from "./types.js";
@@ -39,3 +45,14 @@ export type {
 export { DialogFrame, type DialogFrameOptions } from "./dialog-frame.js";
 export { SelectDialog, select, type SelectDialogConfig } from "./select.js";
 export { MultiSelectDialog, multiSelect, type MultiSelectDialogConfig } from "./multi-select.js";
+
+// Streaming UI — subagent cards and live session viewing
+export { LiveLog, type LiveLogOptions } from "./live-log.js";
+export {
+  StreamCard,
+  type StreamCardFinal,
+  type StreamCardOptions,
+  type StreamCardStatus,
+} from "./stream-card.js";
+export { SessionViewer, type SessionViewerOptions } from "./session-viewer.js";
+export { markdownThemeFromTheme } from "./markdown.js";
