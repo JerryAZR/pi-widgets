@@ -70,7 +70,7 @@ export class FakeAgentSession implements LiveSessionSource {
   private stopped = false;
   private nextToolCallId = 1;
 
-  constructor(private readonly stepDelayMs = 90) {}
+  constructor(private readonly stepDelayMs = 150) {}
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -110,6 +110,14 @@ export class FakeAgentSession implements LiveSessionSource {
     const message: ViewerMessage = { role: "assistant", content: [] };
     this.messages.push(message);
     return message;
+  }
+
+  /** Slower pause used between review lines — the phase meant for watching. */
+  private async pause(): Promise<boolean> {
+    for (let i = 0; i < 3; i++) {
+      if (!(await this.alive())) return false;
+    }
+    return true;
   }
 
   /** Run one of the real tools and record the call + result in the transcript. */
@@ -189,6 +197,30 @@ export class FakeAgentSession implements LiveSessionSource {
     const lsText = await this.callTool("ls", { path: "." });
     if (this.stopped) return this.abort();
     this.notify(`⎿ ${countLines(lsText)} entries`);
+
+    // review phase — streams real findings line by line, slowly: this is the
+    // window where you watch the card tail scroll and hop into /demo-view
+    this.activity = "reviewing findings";
+    const findings = this.assistant();
+    const findingsBlock = { type: "text" as const, text: "### Findings\n\n" };
+    findings.content.push(findingsBlock);
+    const reviewLines = [
+      ...grepText.split("\n").filter((l) => l.includes(":")).slice(0, 6),
+      ...findText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "" && !l.startsWith("["))
+        .slice(0, 4)
+        .map((l) => `src/${l}`),
+      ...lsText.split("\n").map((l) => l.trim()).filter((l) => l !== "").slice(0, 4),
+    ];
+    for (const line of reviewLines) {
+      if (this.stopped) return this.abort();
+      findingsBlock.text += `${line}\n`;
+      this.notify(line.length > 60 ? `${line.slice(0, 57)}…` : line);
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await this.pause())) return this.abort();
+    }
 
     message = this.assistant();
     this.activity = "writing summary";
@@ -322,6 +354,30 @@ const demoAgentTool = defineTool({
 export default function registerDemoExtension(pi: ExtensionAPI): void {
   pi.registerTool(demoAgentTool);
 
+  const openViewer = async (ui: ExtensionCommandContext["ui"]): Promise<void> => {
+    const session = sessions[sessions.length - 1];
+    if (session === undefined) {
+      await ui.notify("No demo session yet — run the demo_agent tool first", "warning");
+      return;
+    }
+    await ui.custom<undefined>(
+      (tui, theme, keybindings, done) => {
+        const viewer = new SessionViewer({
+          title: "demo subagent",
+          source: session,
+          theme,
+          keybindings,
+          tui,
+          done: () => done(undefined),
+          onStop: () => session.stop(),
+          onSteer: (message) => void session.steer(message),
+        });
+        return Object.assign(viewer, { dispose: () => viewer.dispose() });
+      },
+      { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
+    );
+  };
+
   pi.registerCommand("demo-view", {
     description: "Watch the demo subagent session (StreamCard + SessionViewer demo)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
@@ -329,27 +385,17 @@ export default function registerDemoExtension(pi: ExtensionAPI): void {
         ctx.ui.notify("pi-widgets is TUI-only; run pi without --mode rpc", "warning");
         return;
       }
-      const session = sessions[sessions.length - 1];
-      if (session === undefined) {
-        ctx.ui.notify("No demo session yet — run the demo_agent tool first", "warning");
-        return;
-      }
-      await ctx.ui.custom<undefined>(
-        (tui, theme, keybindings, done) => {
-          const viewer = new SessionViewer({
-            title: "demo subagent",
-            source: session,
-            theme,
-            keybindings,
-            tui,
-            done: () => done(undefined),
-            onStop: () => session.stop(),
-            onSteer: (message) => void session.steer(message),
-          });
-          return Object.assign(viewer, { dispose: () => viewer.dispose() });
-        },
-        { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
-      );
+      await openViewer(ctx.ui);
+    },
+  });
+
+  // Fires immediately even mid-turn — the instant way to hop into the viewer
+  // while the card is still streaming, then esc back to the transcript.
+  pi.registerShortcut("ctrl+alt+d", {
+    description: "Open the demo subagent viewer",
+    handler: async (ctx) => {
+      if (ctx.mode !== "tui") return;
+      await openViewer(ctx.ui);
     },
   });
 }

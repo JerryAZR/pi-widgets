@@ -565,6 +565,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       done: () => {},
       maxBodyLines: 40,
     });
+    dv.render(70); // populate lastLineCount before scrolling
+    dv.handleInput("\x1b[H"); // Home — the review phase pushes ▸ find out of the tail window
     const rendered = dv.render(70).join("\n");
     for (const needle of ["▸ find", "▸ read", "▸ grep", "▸ ls", "⎿ "]) {
       if (!rendered.includes(needle)) {

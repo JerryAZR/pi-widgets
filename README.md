@@ -246,9 +246,13 @@ rendering. A real backend binds the same widgets to an SDK `AgentSession` —
 pi -e ./examples/subagent-demo/index.ts
 ```
 
-Ask the model to use `demo_agent`, then run `/demo-view` while it runs (or
-after) to watch the session live — steer with `s`, stop with `x`. The tool
-card is a `StreamCard`; the overlay is a `SessionViewer`.
+Ask the model to use `demo_agent` (a run takes ~10s: tools fire up front,
+then a slow line-by-line review phase — the window for watching), then open
+`/demo-view` or press **Ctrl+Alt+D** while it runs. The shortcut fires
+mid-turn, so you can hop into the viewer while the card is still streaming,
+watch lines arrive live, `s` steer, `x` stop, and **esc** back to the
+transcript — the card is exactly where you left it. The tool card is a
+`StreamCard`; the overlay is a `SessionViewer`.
 
 ## Development
 
