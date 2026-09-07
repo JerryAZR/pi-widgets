@@ -247,11 +247,12 @@ pi -e ./examples/subagent-demo/index.ts
 ```
 
 Ask the model to use `demo_agent` (a run takes ~10s: tools fire up front,
-then a slow line-by-line review phase — the window for watching), then open
-`/demo-view` or press **Ctrl+Alt+D** while it runs. The shortcut fires
-mid-turn, so you can hop into the viewer while the card is still streaming,
-watch lines arrive live, `s` steer, `x` stop, and **esc** back to the
-transcript — the card is exactly where you left it. The tool card is a
+then a slow line-by-line review phase — the window for watching). While it
+runs, press **↓ from an empty prompt** to activate the fleet widget below the
+editor (the same UX the mature subagent extensions standardized on), ↑/↓ to
+pick a session, **Enter** to open the live viewer, **esc** back to the
+transcript — the card is exactly where you left it. `/demo-view` and
+**Ctrl+Alt+D** remain as secondary entry points. The tool card is a
 `StreamCard`; the overlay is a `SessionViewer`.
 
 ## Development

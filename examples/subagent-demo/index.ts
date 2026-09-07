@@ -14,8 +14,10 @@
  *   - ask the model to "use demo_agent to survey the repo" — the tool card is
  *     a StreamCard: spinner + activity + live tail while running, markdown
  *     when finished; ctrl+o toggles expanded/collapsed
- *   - /demo-view — opens a SessionViewer overlay on the most recent session
- *     while it runs or after it finished; `s` steers, `x` stops, esc closes
+ *   - while it runs, press ↓ (or ←) from an empty prompt to activate the
+ *     fleet widget below the editor, ↑/↓ to pick a session, Enter to watch it
+ *     live in the SessionViewer overlay; s steers, x stops, esc returns to
+ *     the transcript. /demo-view and Ctrl+Alt+D are secondary entry points.
  *
  * Not a shipping implementation: the orchestration is a canned script.
  */
@@ -24,6 +26,7 @@ import type {
   AgentToolUpdateCallback,
   ExtensionAPI,
   ExtensionCommandContext,
+  ExtensionUIContext,
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
@@ -34,10 +37,19 @@ import {
   createReadToolDefinition,
   defineTool,
 } from "@earendil-works/pi-coding-agent";
-import { Text, type Component } from "@earendil-works/pi-tui";
+import {
+  Editor,
+  Key,
+  Text,
+  matchesKey,
+  truncateToWidth,
+  type Component,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   SessionViewer,
+  SPINNER_FRAMES,
   StreamCard,
   type LiveSessionSource,
   type ViewerMessage,
@@ -65,6 +77,9 @@ export class FakeAgentSession implements LiveSessionSource {
   readonly events: string[] = [];
   /** Current activity line for the tool card (`⎿ …`). */
   activity = "starting";
+  task = "";
+  running = false;
+  aborted = false;
   turnCount = 0;
   private readonly listeners = new Set<() => void>();
   private stopped = false;
@@ -162,6 +177,8 @@ export class FakeAgentSession implements LiveSessionSource {
 
   /** Run the canned script; resolves with the final markdown summary. */
   async run(task: string): Promise<string> {
+    this.task = task;
+    this.running = true;
     this.messages.push({ role: "user", content: [{ type: "text", text: task }] });
     this.notify(`> ${task}`);
     this.activity = "thinking";
@@ -233,11 +250,14 @@ export class FakeAgentSession implements LiveSessionSource {
       "Done — every call above was a real read-only tool execution.";
     await this.streamText(message, summary);
     this.activity = "done";
+    this.running = false;
     return summary;
   }
 
   private abort(): string {
     this.activity = "stopped";
+    this.running = false;
+    this.aborted = true;
     this.assistant().content.push({ type: "text", text: "Stopped before finishing." });
     return "Stopped before finishing.";
   }
@@ -256,8 +276,140 @@ function countLines(text: string): number {
   return text.split("\n").filter((l) => l.trim() !== "").length;
 }
 
-/** Sessions in creation order; the viewer command watches the latest. */
+/** Sessions in creation order; the fleet widget and viewer commands read this. */
 const sessions: FakeAgentSession[] = [];
+
+// --- fleet widget: the pi-native way to reach the viewer (tintin/nico UX) ---
+// A persistent belowEditor widget listing sessions; ↓/← from an empty prompt
+// activates it, ↑/↓ selects, Enter opens the viewer. Keys are stolen via
+// onTerminalInput, gated on an empty editor with focus so dialogs and the
+// viewer overlay keep their own keys.
+
+let ui: ExtensionUIContext | undefined;
+let fleetTui: TUI | undefined;
+let fleetTheme: Theme | undefined;
+let fleetActive = false;
+let fleetCursor = 0;
+
+const MAX_FLEET_ROWS = 3;
+
+function fleetRows(): FakeAgentSession[] {
+  return sessions.slice(-MAX_FLEET_ROWS);
+}
+
+function renderFleet(width: number): string[] {
+  const theme = fleetTheme;
+  const rows = fleetRows();
+  if (theme === undefined || rows.length === 0) return [];
+  const lines: string[] = [];
+  for (const [i, session] of rows.entries()) {
+    const isCursor = fleetActive && i === fleetCursor;
+    const pointer = isCursor ? theme.fg("accent", "❯ ") : "  ";
+    const glyph = session.running
+      ? theme.fg("dim", SPINNER_FRAMES[Math.floor(Date.now() / 100) % SPINNER_FRAMES.length] ?? "⠋")
+      : session.aborted
+        ? theme.fg("warning", "■")
+        : theme.fg("success", "✓");
+    const label = theme.fg("toolTitle", "demo_agent") + theme.fg("dim", ` · ${session.task}`);
+    const status = theme.fg("muted", ` — ${session.activity}`);
+    lines.push(truncateToWidth(`${pointer}${glyph} ${label}${status}`, width));
+  }
+  if (!fleetActive) {
+    lines.push(theme.fg("muted", "  ↓ watch live (enter to open)"));
+  }
+  return lines;
+}
+
+function handleFleetKeys(data: string): { consume: boolean } | undefined {
+  if (ui === undefined || fleetTui === undefined || sessions.length === 0) return undefined;
+  // Only steal from a focused, empty editor — never from dialogs or overlays.
+  const focused = (fleetTui as unknown as { focusedComponent?: unknown }).focusedComponent;
+  if (!(focused instanceof Editor) || ui.getEditorText() !== "") return undefined;
+  const redraw = (): void => fleetTui?.requestRender();
+  const rows = fleetRows();
+
+  if (!fleetActive) {
+    if (data === "\x1b[B" || data === "\x1b[D") {
+      fleetActive = true;
+      fleetCursor = rows.length - 1;
+      redraw();
+      return { consume: true };
+    }
+    return undefined;
+  }
+  if (matchesKey(data, Key.up)) {
+    fleetCursor = Math.max(0, fleetCursor - 1);
+    redraw();
+    return { consume: true };
+  }
+  if (matchesKey(data, Key.down)) {
+    fleetCursor = Math.min(rows.length - 1, fleetCursor + 1);
+    redraw();
+    return { consume: true };
+  }
+  if (matchesKey(data, Key.enter)) {
+    const session = rows[fleetCursor];
+    fleetActive = false;
+    redraw();
+    if (session !== undefined) void openViewer(ui, session);
+    return { consume: true };
+  }
+  if (matchesKey(data, Key.escape)) {
+    fleetActive = false;
+    redraw();
+    return { consume: true };
+  }
+  // Any other key: deactivate and let it reach the editor.
+  fleetActive = false;
+  redraw();
+  return undefined;
+}
+
+function installFleetWidget(ctxUi: ExtensionUIContext): void {
+  ui = ctxUi;
+  ctxUi.setWidget(
+    "demo-fleet",
+    (tui, theme) => {
+      fleetTui = tui;
+      fleetTheme = theme;
+      return {
+        render: (width: number) => renderFleet(width),
+        invalidate: () => {
+          fleetTheme = theme;
+        },
+      };
+    },
+    { placement: "belowEditor" },
+  );
+  ctxUi.onTerminalInput((data) => handleFleetKeys(data));
+}
+
+async function openViewer(
+  viewerUi: ExtensionUIContext,
+  session?: FakeAgentSession,
+): Promise<void> {
+  const target = session ?? sessions[sessions.length - 1];
+  if (target === undefined) {
+    await viewerUi.notify("No demo session yet — run the demo_agent tool first", "warning");
+    return;
+  }
+  await viewerUi.custom<undefined>(
+    (tui, theme, keybindings, done) => {
+      const viewer = new SessionViewer({
+        title: "demo subagent",
+        source: target,
+        theme,
+        keybindings,
+        tui,
+        done: () => done(undefined),
+        onStop: () => target.stop(),
+        onSteer: (message) => void target.steer(message),
+      });
+      return Object.assign(viewer, { dispose: () => viewer.dispose() });
+    },
+    { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
+  );
+}
 
 interface RunRecord {
   session: FakeAgentSession;
@@ -325,7 +477,9 @@ const demoAgentTool = defineTool({
     params: { task: string },
     _signal: AbortSignal | undefined,
     onUpdate: AgentToolUpdateCallback<DemoDetails> | undefined,
+    ctx: { ui: ExtensionUIContext },
   ): Promise<AgentToolResult<DemoDetails>> {
+    if (ui === undefined) installFleetWidget(ctx.ui);
     const session = new FakeAgentSession();
     sessions.push(session);
     const rec: RunRecord = { session, pushed: 0 };
@@ -354,32 +508,8 @@ const demoAgentTool = defineTool({
 export default function registerDemoExtension(pi: ExtensionAPI): void {
   pi.registerTool(demoAgentTool);
 
-  const openViewer = async (ui: ExtensionCommandContext["ui"]): Promise<void> => {
-    const session = sessions[sessions.length - 1];
-    if (session === undefined) {
-      await ui.notify("No demo session yet — run the demo_agent tool first", "warning");
-      return;
-    }
-    await ui.custom<undefined>(
-      (tui, theme, keybindings, done) => {
-        const viewer = new SessionViewer({
-          title: "demo subagent",
-          source: session,
-          theme,
-          keybindings,
-          tui,
-          done: () => done(undefined),
-          onStop: () => session.stop(),
-          onSteer: (message) => void session.steer(message),
-        });
-        return Object.assign(viewer, { dispose: () => viewer.dispose() });
-      },
-      { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
-    );
-  };
-
   pi.registerCommand("demo-view", {
-    description: "Watch the demo subagent session (StreamCard + SessionViewer demo)",
+    description: "Watch the demo subagent session (secondary entry: ↓ from the prompt opens it natively)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("pi-widgets is TUI-only; run pi without --mode rpc", "warning");
@@ -389,8 +519,7 @@ export default function registerDemoExtension(pi: ExtensionAPI): void {
     },
   });
 
-  // Fires immediately even mid-turn — the instant way to hop into the viewer
-  // while the card is still streaming, then esc back to the transcript.
+  // Fires immediately even mid-turn — another secondary entry point.
   pi.registerShortcut("ctrl+alt+d", {
     description: "Open the demo subagent viewer",
     handler: async (ctx) => {

@@ -49,7 +49,9 @@ export { MultiSelectDialog, multiSelect, type MultiSelectDialogConfig } from "./
 // Streaming UI — subagent cards and live session viewing
 export { LiveLog, type LiveLogOptions } from "./live-log.js";
 export {
+  SPINNER_FRAMES,
   StreamCard,
+  spinnerFrame,
   type StreamCardFinal,
   type StreamCardOptions,
   type StreamCardStatus,

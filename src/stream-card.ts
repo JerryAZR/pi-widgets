@@ -26,7 +26,13 @@ import type { Component } from "@earendil-works/pi-tui";
 import { LiveLog } from "./live-log.js";
 import { markdownThemeFromTheme } from "./markdown.js";
 
-const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+
+/** Wall-clock spinner frame — stateless, so concurrent cards/widgets animate
+ *  independently with no timers. Re-render cadence is the consumer's. */
+export function spinnerFrame(): string {
+  return SPINNER_FRAMES[Math.floor(Date.now() / 100) % SPINNER_FRAMES.length] ?? "⠋";
+}
 
 export type StreamCardStatus = "done" | "error" | "stopped";
 
@@ -138,7 +144,7 @@ export class StreamCard implements Component {
       glyph =
         this.opts.spinner === false
           ? theme.fg("dim", "•")
-          : theme.fg("dim", SPINNER_FRAMES[Math.floor(Date.now() / 100) % SPINNER_FRAMES.length] ?? "⠋");
+          : theme.fg("dim", spinnerFrame());
     } else if (this.status === "error") {
       glyph = theme.fg("error", "✗");
     } else if (this.status === "stopped") {
