@@ -144,7 +144,7 @@ export class NoteRow extends Container {
     this.addChild(input);
   }
 
-  override render(width: number): string[] {
+  override render(width: number): readonly string[] {
     this.captionText.setText(this.themeRef.fg("muted", this.captionFn()));
     return super.render(width);
   }

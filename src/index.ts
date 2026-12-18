@@ -27,12 +27,14 @@
 // Types
 export type {
   LiveSessionSource,
+  MultiSelectOptions,
   MultiSelectResult,
   SelectEntry,
   SelectItem,
   SelectOptions,
   SelectResult,
   ViewerContentBlock,
+  ViewerImageBlock,
   ViewerMessage,
   ViewerTextBlock,
   ViewerThinkingBlock,

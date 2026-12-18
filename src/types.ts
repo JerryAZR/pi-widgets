@@ -114,9 +114,8 @@ export interface WidgetsUI {
 }
 
 // --- Live session viewer ----------------------------------------------
-// Structural subset of pi-ai message shapes — only what rendering needs.
-// An SDK AgentSession's `messages` satisfies these shapes structurally; no
-// pi-ai import is required, so fakes and remote adapters type-check too.
+// Structural SDK-compatible shapes. Rendering is deliberately defensive:
+// remote sources and future SDK versions may add roles and content blocks.
 
 export interface ViewerTextBlock {
   type: "text";
@@ -125,34 +124,48 @@ export interface ViewerTextBlock {
 
 export interface ViewerThinkingBlock {
   type: "thinking";
-  text: string;
+  thinking: string;
+}
+
+export interface ViewerImageBlock {
+  type: "image";
+  data: string;
+  mimeType: string;
 }
 
 export interface ViewerToolCallBlock {
   type: "toolCall";
-  toolCallId: string;
-  toolName: string;
+  id: string;
+  name: string;
   arguments: Record<string, unknown>;
 }
 
 export type ViewerContentBlock =
   | ViewerTextBlock
   | ViewerThinkingBlock
+  | ViewerImageBlock
   | ViewerToolCallBlock;
 
+/** The common denominator of pi-ai and coding-agent session messages.
+ *
+ * `content` is unknown because user/custom content may be a string, assistant
+ * and tool-result content are arrays, and compaction/branch/bash messages do
+ * not have content at all. SessionViewer handles those cases and unknown
+ * future blocks without requiring consumers to normalize message identity.
+ */
 export interface ViewerMessage {
-  role: "user" | "assistant" | "toolResult";
-  content: ViewerContentBlock[];
-  /** toolResult messages only. */
-  isError?: boolean;
+  readonly role: string;
+  readonly content?: unknown;
+  readonly isError?: boolean;
 }
 
-/** Anything that looks like a live in-process session.
+/** A live in-process session or an equivalent fake/remote source.
  *
- *  `messages` is read synchronously at render time (mutating it in place is
- *  the streaming protocol); `subscribe` fires on any change. An SDK
- *  AgentSession binds directly; a fake or remote session that mimics the
- *  shape works without adapters. */
+ * `messages` is read synchronously at render time; `subscribe` fires on
+ * changes. AgentSession satisfies this interface structurally (see
+ * test/sdk-types.ts), but its raw messages are committed-only. Hosts wanting
+ * live output must append state.streamingMessage and deduplicate at message_end.
+ */
 export interface LiveSessionSource {
   readonly messages: readonly ViewerMessage[];
   subscribe(listener: () => void): () => void;

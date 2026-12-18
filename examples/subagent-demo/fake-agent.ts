@@ -10,8 +10,9 @@
  * For the wiring this demo exists to showcase, see index.ts (composition),
  * tool-card.ts (StreamCard renderResult pattern) and fleet-widget.ts
  * (belowEditor widget + arrow-key activation). A real backend replaces this
- * file with an SDK AgentSession, which satisfies the same seam structurally
- * (`session.subscribe(cb)` / `session.messages`).
+ * file with an SDK AgentSession, which satisfies the committed-message seam
+ * structurally (`session.subscribe(cb)` / `session.messages`). Append
+ * `session.state.streamingMessage` with message_end deduplication for live output.
  */
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import {
@@ -20,7 +21,7 @@ import {
   createLsToolDefinition,
   createReadToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { LiveSessionSource, ViewerMessage } from "../../src/index.ts";
+import type { LiveSessionSource, ViewerContentBlock, ViewerMessage } from "../../src/index.ts";
 
 const cwd = process.cwd();
 
@@ -31,9 +32,13 @@ const readTool = createReadToolDefinition(cwd);
 const grepTool = createGrepToolDefinition(cwd);
 const lsTool = createLsToolDefinition(cwd);
 
+interface DemoMessage extends ViewerMessage {
+  content: ViewerContentBlock[];
+}
+
 /** Scripted in-process "agent session": real tool calls, canned orchestration. */
 export class FakeAgentSession implements LiveSessionSource {
-  readonly messages: ViewerMessage[] = [];
+  readonly messages: DemoMessage[] = [];
   /** One-line event log feeding the tool card's tail window. */
   readonly events: string[] = [];
   /** Current activity line for the tool card (`⎿ …`). */
@@ -77,7 +82,7 @@ export class FakeAgentSession implements LiveSessionSource {
     return true;
   }
 
-  private async streamText(message: ViewerMessage, full: string, chunk = 8): Promise<void> {
+  private async streamText(message: DemoMessage, full: string, chunk = 8): Promise<void> {
     const block = { type: "text" as const, text: "" };
     message.content.push(block);
     this.notify(`text: ${full.slice(0, 40).trim()}…`);
@@ -90,8 +95,8 @@ export class FakeAgentSession implements LiveSessionSource {
     }
   }
 
-  private assistant(): ViewerMessage {
-    const message: ViewerMessage = { role: "assistant", content: [] };
+  private assistant(): DemoMessage {
+    const message: DemoMessage = { role: "assistant", content: [] };
     this.messages.push(message);
     return message;
   }
@@ -106,8 +111,8 @@ export class FakeAgentSession implements LiveSessionSource {
     const toolCallId = `tc-${toolName}-${this.nextToolCallId++}`;
     this.assistant().content.push({
       type: "toolCall",
-      toolCallId,
-      toolName,
+      id: toolCallId,
+      name: toolName,
       arguments: params,
     });
     this.activity = `${toolName} ${Object.values(params)[0] ?? ""}`.trim();
@@ -146,7 +151,7 @@ export class FakeAgentSession implements LiveSessionSource {
     if (!(await this.alive())) return this.abort();
 
     let message = this.assistant();
-    message.content.push({ type: "thinking", text: "planning" });
+    message.content.push({ type: "thinking", thinking: "planning" });
     this.activity = "responding";
     await this.streamText(message, `Surveying the repo for **${task}** — real tools, scripted agent.`);
 

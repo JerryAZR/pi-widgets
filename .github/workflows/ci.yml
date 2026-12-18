@@ -11,11 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [20, 22, 24]
+        node: [22, 24]
         exclude:
-          # keep the Windows lane single-node: coverage without 6 slow jobs
-          - os: windows-latest
-            node: 20
+          # keep the Windows lane single-node: coverage without slow duplicate jobs
           - os: windows-latest
             node: 24
     runs-on: ${{ matrix.os }}

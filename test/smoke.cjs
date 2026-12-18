@@ -195,14 +195,14 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   caret.dialog.handleInput(" "); // on, focused
   caret.dialog.handleInput("x");
   const focusedOut = caret.dialog.render(80).join("\n");
-  if (!focusedOut.includes("\x1b[7m")) {
+  if (!focusedOut.includes("\x1b_pi:fc\x07")) {
     console.error("FAIL focused note should show caret:", JSON.stringify(focusedOut));
     process.exit(1);
   }
   console.log("ok focused note shows caret");
   caret.dialog.handleInput("\x1b[A"); // exit note (cursor: note row -> last item)
   const unfocusedOut = caret.dialog.render(80).join("\n");
-  if (unfocusedOut.includes("\x1b[7m")) {
+  if (unfocusedOut.includes("\x1b_pi:fc\x07") || unfocusedOut.includes("\x1b_pi:c\x07")) {
     console.error("FAIL unfocused note must not show caret:", JSON.stringify(unfocusedOut));
     process.exit(1);
   }
@@ -417,22 +417,43 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   // --- SessionViewer ---
   const { SessionViewer } = await jiti.import("./src/session-viewer.ts");
   {
+    // Real pi-ai/coding-agent shapes: string user content, images, SDK tool
+    // call field names, non-model roles, and unknown future blocks.
     const messages = [
-      { role: "user", content: [{ type: "text", text: "summarize auth" }] },
+      { role: "user", content: "summarize auth" },
+      { role: "user", content: [{ type: "image", data: "aW1n", mimeType: "image/png" }] },
       {
         role: "assistant",
         content: [
-          { type: "thinking", text: "hmm" },
+          { type: "thinking", thinking: "hmm" },
           { type: "text", text: "Checking **auth** now." },
+          { type: "mystery", value: 1 },
         ],
       },
       {
         role: "assistant",
-        content: [
-          { type: "toolCall", toolCallId: "tc1", toolName: "read", arguments: { path: "src/auth.ts" } },
-        ],
+        content: [{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "src/auth.ts" } }],
       },
-      { role: "toolResult", content: [{ type: "text", text: "42 lines" }], isError: false },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "read",
+        content: [
+          { type: "text", text: "42 lines" },
+          { type: "image", data: "aW1n", mimeType: "image/png" },
+        ],
+        isError: false,
+      },
+      { role: "custom", customType: "custom.type", content: "custom body", display: true },
+      { role: "custom", customType: "hidden", content: "secret context", display: false },
+      { role: "assistant", content: [], stopReason: "error", errorMessage: "provider failed" },
+      { role: "assistant", content: [], stopReason: "aborted" },
+      { role: "assistant", content: [{ type: "toolCall", id: "tc2", name: "write", arguments: { content: "a\nb" } }] },
+      { role: "compactionSummary", summary: "older context" },
+      { role: "branchSummary", summary: "other branch" },
+      { role: "bashExecution", command: "git status", output: "clean" },
+      { role: "bashExecution", command: "printf\nx", output: "x" },
+      { role: "futureRole", content: [{ type: "newBlock" }] },
     ];
     const listeners = new Set();
     const source = {
@@ -444,77 +465,242 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     };
     let renders = 0;
     let closed = false;
-    let steered = undefined;
+    const sent = [];
+    const observedErrors = [];
     let stopped = false;
-    const makeViewer = (bodyLines = 30) =>
+    const terminal = { rows: 50 };
+    const tui = { terminal, requestRender: () => renders++ };
+    const makeViewer = (bodyLines = 30, withTui = true, overrides = {}) =>
       new SessionViewer({
         title: "T",
         source,
         theme,
         keybindings: kb,
-        tui: { requestRender: () => renders++ },
+        ...(withTui ? { tui } : {}),
+        subtitle: () => "task metadata",
+        status: () => "running",
         done: () => {
           closed = true;
         },
-        onSteer: (m) => {
-          steered = m;
+        onSend: async (m) => {
+          sent.push(m);
         },
-        onStop: () => {
+        onStop: async () => {
           stopped = true;
         },
+        onError: (e) => observedErrors.push(e),
         maxBodyLines: bodyLines,
+        ...overrides,
       });
-    let v = makeViewer(30); // tall enough to show the whole transcript
+    const ptui = await jiti.import("@earendil-works/pi-tui");
+    let v = makeViewer();
     v.focused = true;
-    const full = v.render(70).join("\n");
-    for (const needle of ["> summarize auth", "· thinking", "auth", "read", "⎿ 42 lines"]) {
+    const padded = v.render(70);
+    const full = padded.join("\n");
+    for (const needle of [
+      "> summarize auth",
+      "[image image/png]",
+      "· thinking",
+      "auth",
+      "▸ read",
+      "unsupported assistant content: mystery",
+      "⎿ 42 lines",
+      "custom.type",
+      "compaction",
+      "branch summary",
+      "error: provider failed",
+      "· aborted",
+      "content=a ⏎ b",
+      "! git status",
+      "! printf ⏎ x",
+      "futureRole",
+      "running",
+      "task metadata",
+    ]) {
       if (!full.includes(needle)) {
         console.error(`FAIL viewer missing ${JSON.stringify(needle)}:`, JSON.stringify(full));
         process.exit(1);
       }
     }
-    // scroll up breaks follow; End re-enables it (small window forces scrollability)
-    const sv = makeViewer(4);
+    if (full.includes("secret context")) {
+      console.error("FAIL display:false custom message should be hidden");
+      process.exit(1);
+    }
+    if (padded.some((l) => /[\r\n]/.test(l))) {
+      console.error("FAIL rendered rows must never contain embedded newlines");
+      process.exit(1);
+    }
+    if (padded.length !== 50 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
+      console.error("FAIL full-viewport exact height/opacity:", padded.length, padded.map(ptui.visibleWidth));
+      process.exit(1);
+    }
+    terminal.rows = 12;
+    const short = v.render(50);
+    if (short.length !== 12 || short.some((l) => ptui.visibleWidth(l) !== 50) || !short.at(-2).includes("esc")) {
+      console.error("FAIL resized short viewport/footer:", JSON.stringify(short));
+      process.exit(1);
+    }
+    terminal.rows = 1;
+    const oneRow = v.render(50);
+    terminal.rows = 2;
+    const twoRows = v.render(50);
+    if (oneRow.length !== 1 || twoRows.length !== 2 ||
+        [...oneRow, ...twoRows].some((l) => ptui.visibleWidth(l) !== 50) ||
+        !oneRow[0].includes("esc") || !twoRows[1].includes("esc")) {
+      console.error("FAIL tiny viewport exactness", oneRow, twoRows);
+      process.exit(1);
+    }
+    terminal.rows = 50;
+    console.log("ok SessionViewer SDK messages + opaque full viewport/resize/footer");
+
+    // Follow-tail, break on scroll, End restoration, and shrinking-transcript clamp.
+    const sv = makeViewer(4, false, { onSend: undefined, onStop: undefined });
     const tailWindow = sv.render(70).join("\n");
     sv.handleInput("\x1b[A");
-    const scrolled = sv.render(70).join("\n");
-    if (scrolled === tailWindow) {
+    if (sv.render(70).join("\n") === tailWindow) {
       console.error("FAIL scroll-up should move the window");
       process.exit(1);
     }
-    sv.handleInput("\x1b[F"); // End
+    sv.handleInput("\x1b[F");
     if (sv.render(70).join("\n") !== tailWindow) {
       console.error("FAIL End should restore the tail window");
       process.exit(1);
     }
-    sv.dispose();
-    // steering composer: s opens, text types, enter submits and closes
-    v.handleInput("s");
-    if (!v.render(70).join("\n").includes("steer message")) {
-      console.error("FAIL composer should be visible");
+    sv.handleInput("\x1b[H");
+    messages.splice(1);
+    const clamped = sv.render(70).join("\n");
+    if (!clamped.includes("summarize auth")) {
+      console.error("FAIL transcript shrink should clamp offset", clamped);
       process.exit(1);
     }
+    messages.push(...[
+      { role: "assistant", content: [{ type: "text", text: "stream" }] },
+    ]);
+    const tail = messages.at(-1);
+    tail.content[0].text += "ing now";
+    const streamed = sv.render(70).join("\n");
+    if (!streamed.includes("streaming now")) {
+      console.error("FAIL streaming tail refresh", streamed);
+      process.exit(1);
+    }
+    sv.dispose();
+
+    // The composer is always live: plain x is text, Enter sends, Ctrl+X stops.
+    v.dispose();
+    v = makeViewer();
+    v.focused = true;
+    v.handleInput("x");
     v.handleInput("hi there");
     v.handleInput("\r");
-    if (steered !== "hi there") {
-      console.error("FAIL onSteer payload:", steered);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (sent.join(",") !== "xhi there" || stopped !== false) {
+      console.error("FAIL direct composer send:", sent, stopped);
       process.exit(1);
     }
-    if (v.render(70).join("\n").includes("steer message")) {
-      console.error("FAIL composer should close after submit");
-      process.exit(1);
-    }
-    // stop key
-    v.handleInput("x");
+    v.handleInput("\x18");
+    await new Promise((resolve) => setImmediate(resolve));
     if (!stopped) {
-      console.error("FAIL x should call onStop");
+      console.error("FAIL Ctrl+X should call onStop");
       process.exit(1);
     }
-    // source changes drive requestRender until dispose
+    console.log("ok SessionViewer direct composer + async send/stop");
+
+    // Home/End move the composer cursor when the composer is focused,
+    // matching pi's editor behavior instead of scrolling the transcript.
+    sent.length = 0;
+    v.dispose();
+    v = makeViewer();
+    v.focused = true;
+    v.handleInput("ab");
+    v.handleInput("\x1b[H"); // Home -> start of composer text
+    v.handleInput("X");
+    v.handleInput("\x1b[F"); // End -> end of composer text
+    v.handleInput("Y");
+    v.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    if (sent[0] !== "XabY") {
+      console.error("FAIL composer Home/End editing:", JSON.stringify(sent[0]));
+      process.exit(1);
+    }
+    console.log("ok SessionViewer composer Home/End edit text");
+
+    // Concurrent submissions are independent; sync throws and async rejection
+    // become visible errors and onError calls, never floating rejections.
+    const pending = [];
+    const errors = [];
+    const asyncViewer = makeViewer(30, true, {
+      onSend: (m) => new Promise((resolve, reject) => pending.push({ m, resolve, reject })),
+      onStop: async () => { throw new Error("stop failed"); },
+      onError: async (e) => {
+        errors.push(e.message);
+        if (e.message === "stop failed") throw new Error("observer failed");
+      },
+    });
+    asyncViewer.focused = true;
+    asyncViewer.handleInput("one");
+    asyncViewer.handleInput("\r");
+    asyncViewer.handleInput("two");
+    asyncViewer.handleInput("\r");
+    await Promise.resolve();
+    if (pending.map((p) => p.m).join(",") !== "one,two") {
+      console.error("FAIL concurrent sends", pending);
+      process.exit(1);
+    }
+    pending[0].resolve();
+    pending[1].reject(new Error("send failed"));
+    asyncViewer.handleInput("\x18");
+    await new Promise((resolve) => setImmediate(resolve));
+    const asyncOutput = asyncViewer.render(70).join("\n");
+    if (!asyncOutput.includes("stop failed") || !errors.includes("send failed") || !errors.includes("stop failed")) {
+      console.error("FAIL async callback errors", asyncOutput, errors);
+      process.exit(1);
+    }
+    asyncViewer.handleInput("\x18"); // second stop settles after the first
+    await new Promise((resolve) => setImmediate(resolve));
+    asyncViewer.dispose();
+
+    const syncViewer = makeViewer(30, true, {
+      onSend: () => { throw new Error("sync\nfailed"); },
+    });
+    syncViewer.handleInput("bad");
+    syncViewer.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    if (!syncViewer.render(70).join("\n").includes("sync ⏎ failed")) {
+      console.error("FAIL sync callback throw should be visible");
+      process.exit(1);
+    }
+    syncViewer.dispose();
+
+    // A hostile rejection value must not escape as an unhandled rejection or
+    // leave the pending counter stuck forever.
+    let unhandled = 0;
+    const onUnhandled = () => { unhandled++; };
+    process.on("unhandledRejection", onUnhandled);
+    const evil = { toString() { throw new Error("cannot stringify"); } };
+    const evilViewer = makeViewer(30, true, {
+      onSend: () => Promise.reject(evil),
+      onError: () => {},
+    });
+    evilViewer.focused = true;
+    evilViewer.handleInput("bad");
+    evilViewer.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("unhandledRejection", onUnhandled);
+    const evilOutput = evilViewer.render(70).join("\n");
+    if (unhandled !== 0 || evilOutput.includes("pending") || !evilOutput.includes("error:")) {
+      console.error("FAIL hostile rejection containment:", unhandled, JSON.stringify(evilOutput));
+      process.exit(1);
+    }
+    evilViewer.dispose();
+    console.log("ok SessionViewer hostile rejection containment");
+    console.log("ok SessionViewer concurrent + sync/async error containment");
+
+    // Source changes drive requestRender until dispose.
     const before = renders;
     for (const l of [...listeners]) l();
     if (renders !== before + 1) {
-      console.error("FAIL subscription should requestRender");
+      console.error("FAIL subscription should requestRender", before, renders);
       process.exit(1);
     }
     v.dispose();
@@ -523,14 +709,365 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL dispose should unsubscribe");
       process.exit(1);
     }
-    // esc closes
     v = makeViewer();
     v.handleInput("\x1b");
     if (!closed) {
       console.error("FAIL esc should close");
       process.exit(1);
     }
-    console.log("ok SessionViewer render/scroll/steer/stop/dispose/close");
+    v.setTheme({ ...theme, bold: (text) => `*${text}*` });
+    if (!v.render(70).join("\n").includes("*T*")) {
+      console.error("FAIL replacement theme should rebind");
+      process.exit(1);
+    }
+    v.dispose();
+    console.log("ok SessionViewer scroll/stream/dispose/close/theme");
+
+    // Malformed null entries are skipped without crashing defensive rendering.
+    const nullViewer = makeViewer(10, true, {
+      source: {
+        messages: [null, { role: "user", content: "after null" }],
+        subscribe: () => () => {},
+      },
+    });
+    let nullText;
+    try {
+      nullText = nullViewer.render(70).join("\n");
+    } catch (error) {
+      console.error("FAIL null message entry crashed render:", error && error.message);
+      process.exit(1);
+    }
+    if (!nullText.includes("after null")) {
+      console.error("FAIL null message entry should be skipped:", JSON.stringify(nullText));
+      process.exit(1);
+    }
+    nullViewer.dispose();
+    console.log("ok SessionViewer skips null message entries");
+
+    // Headless maxBodyLines is the transcript row count regardless of subtitle.
+    const headlessMessages = Array.from({ length: 12 }, (_, i) => ({
+      role: "user",
+      content: `L${String(i).padStart(2, "0")}`,
+    }));
+    const makeHeadless = (withSubtitle) => makeViewer(4, false, {
+      source: { messages: headlessMessages, subscribe: () => () => {} },
+      ...(withSubtitle ? { subtitle: () => "meta" } : { subtitle: undefined }),
+    });
+    const countVisible = (text) => (text.match(/L\d\d/g) || []).length;
+    const noSubtitle = makeHeadless(false);
+    const withSubtitle = makeHeadless(true);
+    const noSubtitleRows = countVisible(noSubtitle.render(50).join("\n"));
+    const subtitleRows = countVisible(withSubtitle.render(50).join("\n"));
+    if (noSubtitleRows !== subtitleRows || noSubtitleRows !== 2) {
+      console.error("FAIL headless maxBodyLines off-by-one:", noSubtitleRows, subtitleRows);
+      process.exit(1);
+    }
+    noSubtitle.dispose();
+    withSubtitle.dispose();
+    console.log("ok SessionViewer headless maxBodyLines honors subtitle chrome");
+  }
+
+  // --- SessionViewer display-only mode ---
+  {
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const displayMessages = Array.from({ length: 30 }, (_, i) => ({
+      role: "assistant",
+      content: [{ type: "text", text: `display row ${i}` }],
+    }));
+    const displayTerminal = { rows: 16 };
+    let displayClosed = false;
+    let displayRenders = 0;
+    const displayViewer = new SessionViewer({
+      title: "display",
+      source: {
+        messages: displayMessages,
+        subscribe() { return () => {}; },
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: displayTerminal, requestRender() { displayRenders++; } },
+      done() { displayClosed = true; },
+    });
+    if (displayViewer.input !== undefined) {
+      console.error("FAIL display-only viewer must not allocate an Input");
+      process.exit(1);
+    }
+    displayViewer.focused = true;
+    const initialRender = displayViewer.render(80);
+    const initialText = initialRender.join("\n");
+    for (const hidden of ["enter", "send", "ctrl+x", "stop", "message", "composer", "action"]) {
+      if (new RegExp(`\\b${hidden.replace("+", "\\+")}\\b`, "i").test(initialText)) {
+        console.error(`FAIL display-only viewer should not show ${hidden} hint/composer:`, JSON.stringify(initialText));
+        process.exit(1);
+      }
+    }
+    if (!initialText.includes("esc") || !initialText.includes("close") ||
+        !initialText.includes("scroll")) {
+      console.error("FAIL display-only viewer should keep scroll/close hints:", JSON.stringify(initialText));
+      process.exit(1);
+    }
+    if (initialRender.length !== 16 || initialRender.some((line) => visibleWidth(line) !== 80)) {
+      console.error("FAIL display-only viewport dimensions", initialRender.length, initialRender.map(visibleWidth));
+      process.exit(1);
+    }
+    const rendersBeforeNoOps = displayRenders;
+    for (const ch of "hidden draft") displayViewer.handleInput(ch);
+    displayViewer.handleInput("\r");
+    displayViewer.handleInput("\x18");
+    const rendersAfterNoOps = displayRenders;
+    const afterNoOps = displayViewer.render(80).join("\n");
+    if (afterNoOps !== initialText || displayClosed ||
+        rendersAfterNoOps !== rendersBeforeNoOps) {
+      console.error("FAIL display-only text/Enter/Ctrl+X must be no-ops without hidden state",
+        displayClosed, rendersAfterNoOps - rendersBeforeNoOps, JSON.stringify(afterNoOps));
+      process.exit(1);
+    }
+    if (afterNoOps.includes("hidden")) {
+      console.error("FAIL display-only input must not affect rendering");
+      process.exit(1);
+    }
+
+    // Keyboard scrolling still works and End restores the tail.
+    const scroll = displayViewer.scrollView;
+    const initialTop = scroll.scrollTop;
+    displayViewer.handleInput("\x1b[A");
+    const scrolledUp = displayViewer.render(80).join("\n");
+    if (scroll.scrollTop >= initialTop || scrolledUp === afterNoOps) {
+      console.error("FAIL display-only keyboard scroll", initialTop, scroll.scrollTop);
+      process.exit(1);
+    }
+
+    // Mouse wheel still scrolls the transcript and can restore follow-end.
+    displayViewer.handleInput("\x1b[F");
+    displayViewer.render(80);
+    const tailTop = scroll.scrollTop;
+    displayViewer.handleInput("\x1b[<64;10;5M");
+    const wheelText = displayViewer.render(80).join("\n");
+    if (scroll.scrollTop !== tailTop - 1 || scroll.isFollowingEnd || wheelText === afterNoOps) {
+      console.error("FAIL display-only wheel scroll", tailTop, scroll.scrollTop, scroll.isFollowingEnd);
+      process.exit(1);
+    }
+    displayViewer.handleInput("\x1b[<65;10;5M");
+    displayViewer.render(80);
+    if (!scroll.isFollowingEnd) {
+      console.error("FAIL display-only wheel down should restore follow-end");
+      process.exit(1);
+    }
+
+    // Escape still closes.
+    displayViewer.handleInput("\x1b");
+    if (!displayClosed) {
+      console.error("FAIL display-only Esc should close");
+      process.exit(1);
+    }
+    displayViewer.dispose();
+    console.log("ok SessionViewer display-only ignores composer keys, scrolls, and closes");
+  }
+
+  // --- SessionViewer ScrollView mouse + scrollbar behavior ---
+  {
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const { getScrollbarGeometry, getScrollViewBox } = await jiti.import("@earendil-works/pi-tui/dist/layout.js");
+    const wheelMessages = Array.from({ length: 30 }, (_, i) => ({
+      role: "assistant",
+      content: [{ type: "text", text: `row ${i}` }],
+    }));
+    const wheelSource = {
+      messages: wheelMessages,
+      subscribe() { return () => {}; },
+    };
+    const wheelTheme = {
+      ...theme,
+      fg: (color, text) => color === "scrollbarThumb" ? `\x1b[42m${text}\x1b[49m` : text,
+    };
+    const wheelTerminal = { rows: 16 };
+    const wheelViewer = new SessionViewer({
+      title: "mouse",
+      source: wheelSource,
+      theme: wheelTheme,
+      keybindings: kb,
+      tui: { terminal: wheelTerminal, requestRender() {} },
+      done() {},
+      onSend() {},
+    });
+    wheelViewer.focused = true;
+    const scroll = wheelViewer.scrollView;
+    let frameLines = wheelViewer.render(60);
+    let geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
+    if (!scroll.isFollowingEnd || scroll.scrollTop !== 51 || scroll.viewportHeight !== 8) {
+      console.error("FAIL initial ScrollView follow-end/layout", scroll.scrollTop, scroll.viewportHeight);
+      process.exit(1);
+    }
+    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 8 ||
+        geometry.thumbHeight >= geometry.trackHeight ||
+        geometry.thumbTop + geometry.thumbHeight !== geometry.trackTop + geometry.trackHeight) {
+      console.error("FAIL scrollbar should show a real thumb at the end", geometry);
+      process.exit(1);
+    }
+    if (!frameLines.join("\n").includes("row 29") || !frameLines.some((line) => line.includes("\x1b[42m"))) {
+      console.error("FAIL tail content / visible themed scrollbar");
+      process.exit(1);
+    }
+
+    // SGR wheel-up over the transcript moves real ScrollView state and visible rows.
+    wheelViewer.handleInput("\x1b[<64;10;5M");
+    frameLines = wheelViewer.render(60);
+    if (scroll.scrollTop !== 50 || scroll.isFollowingEnd ||
+        !frameLines.join("\n").includes("row 28") || frameLines.join("\n").includes("row 29")) {
+      console.error("FAIL SGR wheel-up behavior", scroll.scrollTop, frameLines.join("\n"));
+      process.exit(1);
+    }
+    wheelViewer.handleInput("\x1b[<65;10;5M");
+    wheelViewer.render(60);
+    if (scroll.scrollTop !== 51 || !scroll.isFollowingEnd) {
+      console.error("FAIL SGR wheel-down should restore follow-end");
+      process.exit(1);
+    }
+
+    // PageUp moves the actual thumb to the track start; growth preserves manual position.
+    for (let i = 0; i < 20 && scroll.scrollTop > 0; i++) {
+      wheelViewer.handleInput("\x1b[5~");
+      wheelViewer.render(60);
+    }
+    geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
+    if (scroll.scrollTop !== 0 || geometry.thumbTop !== geometry.trackTop) {
+      console.error("FAIL PageUp should move scrollbar thumb to start", geometry);
+      process.exit(1);
+    }
+    wheelMessages.push({ role: "assistant", content: [{ type: "text", text: "row 30" }] });
+    wheelViewer.render(60);
+    if (scroll.scrollTop !== 0) {
+      console.error("FAIL content growth moved a manually scrolled viewport");
+      process.exit(1);
+    }
+    for (let i = 0; i < 20 && !scroll.isFollowingEnd; i++) {
+      wheelViewer.handleInput("\x1b[6~");
+      wheelViewer.render(60);
+    }
+    if (!scroll.isFollowingEnd || !wheelViewer.render(60).join("\n").includes("row 30")) {
+      console.error("FAIL PageDown should follow newly grown content");
+      process.exit(1);
+    }
+
+    // Legacy X10 wheel encoding is routed too.
+    const legacyWheelUp = "\x1b[M" + String.fromCharCode(32 + 64, 33 + 10, 33 + 5);
+    wheelViewer.handleInput(legacyWheelUp);
+    const manualTop = scroll.scrollTop;
+    wheelMessages.push({ role: "assistant", content: [{ type: "text", text: "row 31" }] });
+    wheelViewer.render(60);
+    if (scroll.isFollowingEnd || scroll.scrollTop !== manualTop) {
+      console.error("FAIL legacy wheel / streaming growth preservation");
+      process.exit(1);
+    }
+    for (let i = 0; i < 20 && !scroll.isFollowingEnd; i++) {
+      wheelViewer.handleInput("\x1b[6~");
+      wheelViewer.render(60);
+    }
+
+    // Height and width resize reallocate the public layout and retain opacity.
+    wheelTerminal.rows = 12;
+    const resized = wheelViewer.render(40);
+    geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
+    if (resized.length !== 12 || resized.some((line) => visibleWidth(line) !== 40) ||
+        scroll.viewportHeight !== 4 || geometry.trackHeight !== 4 || !scroll.isFollowingEnd) {
+      console.error("FAIL ScrollView resize/opacity", resized.length, scroll.viewportHeight, geometry);
+      process.exit(1);
+    }
+    wheelTerminal.rows = 8;
+    const noBody = wheelViewer.render(8);
+    wheelViewer.handleInput("\x1b[<64;10;5M");
+    wheelViewer.handleInput("\x1b[A");
+    wheelViewer.handleInput("\x1b[5~");
+    if (!scroll.isFollowingEnd) {
+      console.error("FAIL zero-height wheel/keyboard input must not break follow-end");
+      process.exit(1);
+    }
+    wheelTerminal.rows = 10;
+    const narrow = wheelViewer.render(8);
+    if (noBody.length !== 8 || narrow.length !== 10 ||
+        [...noBody, ...narrow].some((line) => visibleWidth(line) !== 8)) {
+      console.error("FAIL narrow/zero-body layout dimensions");
+      process.exit(1);
+    }
+    wheelTerminal.rows = 1;
+    if (wheelViewer.render(8).length !== 1 || wheelViewer.layoutFrame !== undefined) {
+      console.error("FAIL tiny terminal must clear stale mouse layout");
+      process.exit(1);
+    }
+    wheelViewer.dispose();
+    console.log("ok SessionViewer ScrollView wheel/follow/scrollbar-growth/resize");
+  }
+
+  // --- SessionViewer real TuiAltScreen overlay input/compositing ---
+  {
+    const { TuiAltScreen } = await jiti.import("@earendil-works/pi-tui");
+    let terminalInput;
+    let writes = [];
+    const terminal = {
+      columns: 60,
+      rows: 16,
+      kittyProtocolActive: false,
+      start(onInput) { terminalInput = onInput; },
+      stop() {},
+      async drainInput() {},
+      write(data) { writes.push(data); },
+      moveBy() {},
+      hideCursor() {},
+      showCursor() {},
+      clearLine() {},
+      clearFromCursor() {},
+      clearScreen() {},
+      setTitle() {},
+      setProgress() {},
+    };
+    const host = new TuiAltScreen(terminal);
+    host.addChild({
+      render: () => Array.from({ length: 16 }, () => "BACKDROP"),
+      invalidate() {},
+    });
+    const hostMessages = Array.from({ length: 30 }, (_, i) => ({
+      role: "assistant",
+      content: [{ type: "text", text: `host row ${i}` }],
+    }));
+    const hostViewer = new SessionViewer({
+      title: "host",
+      source: { messages: hostMessages, subscribe: () => () => {} },
+      theme,
+      keybindings: kb,
+      tui: host,
+      done() {},
+      onSend() {},
+    });
+    host.start();
+    const handle = host.showOverlay(hostViewer, {
+      anchor: "top-left",
+      width: "100%",
+      maxHeight: "100%",
+      margin: 0,
+    });
+    writes = [];
+    host.renderNow(true);
+    const initialOutput = writes.join("");
+    if (initialOutput.includes("BACKDROP") || !initialOutput.includes("host row 29")) {
+      console.error("FAIL real overlay should opaquely cover text backdrop");
+      process.exit(1);
+    }
+    const beforeWheel = hostViewer.scrollView.scrollTop;
+    terminalInput("\x1b[<64;10;5M");
+    if (hostViewer.scrollView.scrollTop !== beforeWheel - 1) {
+      console.error("FAIL TuiAltScreen did not forward wheel to overlay", beforeWheel, hostViewer.scrollView.scrollTop);
+      process.exit(1);
+    }
+    writes = [];
+    host.renderNow(true);
+    if (writes.join("").includes("BACKDROP")) {
+      console.error("FAIL real overlay backdrop bleed after wheel");
+      process.exit(1);
+    }
+    handle.hide();
+    hostViewer.dispose();
+    host.stop({ preserveScreen: true });
+    console.log("ok SessionViewer TuiAltScreen wheel forwarding + opaque compositing");
   }
 
   // --- demo extension integration: real read-only tools in the fake session ---
@@ -542,7 +1079,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       .filter((m) => m.role === "assistant")
       .flatMap((m) => m.content)
       .filter((b) => b.type === "toolCall")
-      .map((b) => b.toolName);
+      .map((b) => b.name);
     if (toolCalls.join(",") !== "find,read,grep,ls") {
       console.error("FAIL demo should run all four read-only tools:", toolCalls);
       process.exit(1);

@@ -3,8 +3,8 @@
 Reusable TUI widgets for [pi](https://pi.dev) extensions, built on
 [`@earendil-works/pi-tui`](https://github.com/earendil-works/pi-mono/tree/main/packages/tui).
 
-**Status: early development.** `select` (with Tab-to-annotate) is implemented;
-the rest of the API surface is under discussion.
+**Status: pre-1.0.** The widget set below is implemented and documented; APIs
+may still change before 1.0.
 
 ## What this is (and isn't)
 
@@ -178,33 +178,97 @@ renderResult: (result, options, theme, context) => {
 }
 ```
 
-### SessionViewer — watch a live session
+### SessionViewer — interact with a live session
 
-Overlay for watching an in-process session: assistant text through markdown,
-compact `▸ tool args…` / `⎿ result` lines, per-message render caching (the
-streaming tail message always renders fresh), and follow-the-tail scrolling
-with the same scroll-up-breaks / bottom-re-enables semantics. Optional `s`
-steering composer and `x` stop are injected callbacks — the viewer never
-decides delivery semantics.
+`SessionViewer` is an opaque, **full-viewport** overlay with a header, dynamic
+status/metadata, scrollable transcript, optional composer (`onSend`/`onSteer`),
+async error line, and keyboard footer. Assistant text renders through markdown; tool calls
+and results use compact `▸ tool args…` / `⎿ result` lines. Per-message rendering
+is cached by width, the streaming tail always refreshes, and scrolling follows
+the tail until you scroll up (End returns to the tail).
 
-It binds to a `LiveSessionSource`: anything exposing `messages` (a plain
-array of pi-shaped messages, mutated in place while streaming) and
-`subscribe`. An SDK `AgentSession` satisfies this structurally
-(`session.subscribe(cb)` / `session.messages`), so subagent backends bind
-without adapters; fakes and remote sessions that mimic the shape work too.
+Scrolling uses pi-tui's public `ScrollView` + `VStack` components, plus
+pi-tui's internal `dist/layout.js` helpers (`renderLayoutFrame`,
+`getScrollViewsAt`) for height allocation and wheel hit-testing; those helpers
+are not exported from pi-tui's package index and are verified against `1.10.x`.
+SGR/X10 wheel hit-testing and an always-visible `scrollbarThumb`-styled
+scrollbar are supported. "Always" keeps transcript width stable and avoids
+width-cache invalidation as overflow changes. `renderLayoutFrame` is required:
+calling `ScrollView.render(width)` directly would produce an unbounded document.
+Mouse-wheel delivery depends on the host: pi-tui's fullscreen renderer captures
+mouse input, while regular `TuiMainScreen` leaves mouse reporting to the
+terminal and does not provide viewport mouse routing. Scrollbar dragging and
+text selection are not implemented by this overlay. Ordinary text cells are
+fully opaque; pi-tui's compositor deliberately preserves underlying Kitty /
+iTerm2 image rows, so terminal images are a host-level exception to overlay
+occlusion.
+
+Controls:
+
+- **Type, then Enter** — submit the composer (`onSend`, or deprecated
+  `onSteer`). The composer exists only when a send callback is supplied; a
+  display-only viewer ignores printable text, Enter, and Ctrl+X. Submissions may
+  be concurrent; each Promise is tracked and settled by the viewer.
+- **↑ / ↓ / PageUp / PageDown** — navigate the transcript. **Home / End** jump to the top/bottom in display-only mode; when a composer is present and focused they edit the composer text, matching pi's editor.
+- **Mouse wheel** — scroll the transcript (SGR and legacy X10 encodings, when
+  the host delivers mouse events).
+- **Ctrl+X** — invoke the explicit `onStop` callback when supplied.
+- **Escape** — close only the viewer; stopping/disposal is never implicit.
+
+`onSend`, `onStop`, and `onError` are callback-driven: the widget knows nothing
+about steering policy or agent lifetime. Sync throws and async rejections are
+shown in the viewer and sent to `onError`; there are no floating callback
+rejections. `setTheme()` rebinds replacement themes, and `dispose()` removes the
+source subscription.
+
+It binds to a `LiveSessionSource`: anything exposing `messages` and
+`subscribe`. Raw SDK `AgentSession.messages` satisfies the committed-message
+interface structurally (compile-time checked in `test/sdk-types.ts`), **but does
+not include the in-flight assistant message**. For live SDK output, use a small
+source adapter whose getter appends `session.state.streamingMessage` and skips
+it when that same object is already committed at `message_end`;
+`pi-subagent-tools` provides this integration. Current SDK user strings/arrays,
+images, thinking, tool calls/results, custom/compaction/branch/bash messages,
+and unknown blocks all have safe fallbacks without normalizing message identity.
+
+Mount at the full terminal size. The component derives its exact height from
+`tui.terminal.rows` on every render and pads every cell, including unused rows,
+so the parent transcript cannot bleed through:
 
 ```typescript
-await ctx.ui.custom<undefined>(
-  (tui, theme, keybindings, done) => {
-    const viewer = new SessionViewer({
-      title: "subagent", source: session, theme, keybindings, tui,
-      done: () => done(undefined),
-      onStop: () => session.abort(),
-      onSteer: (message) => deliverSomehow(message),
-    });
-    return Object.assign(viewer, { dispose: () => viewer.dispose() });
+const source = {
+  get messages() {
+    const committed = session.messages;
+    const streaming = session.state.streamingMessage;
+    return streaming != null && !committed.includes(streaming)
+      ? [...committed, streaming]
+      : committed;
   },
-  { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
+  subscribe: (listener: () => void) => session.subscribe(listener),
+};
+
+await ctx.ui.custom<undefined>(
+  (tui, theme, keybindings, done) => new SessionViewer({
+    title: "subagent",
+    subtitle: () => task,
+    status: () => session.isStreaming ? "running" : "idle",
+    source,
+    theme,
+    keybindings,
+    tui,
+    done: () => done(undefined),
+    onStop: () => session.abort(),
+    onSend: (message) => deliverSomehow(message),
+  }),
+  {
+    overlay: true,
+    overlayOptions: {
+      anchor: "top-left",
+      width: "100%",
+      maxHeight: "100%",
+      margin: 0,
+    },
+  },
 );
 ```
 
@@ -231,10 +295,13 @@ and none of it is interactive.
 ## Versioning vs. pi
 
 pi bundles its core packages, so this library declares them as `peerDependencies`
-with a `"*"` range (per the pi packages spec) and never bundles them. Local
-development pins them in `devDependencies`. Bumping the dev pins is the signal
-for when new pi APIs become usable here; document any minimum pi version per
-widget if you rely on recent APIs.
+and never bundles them. Local development pins them in `devDependencies`.
+
+This release targets pi **1.10.x** (peer range `^1.10.0`) and requires Node
+`>=22.19.0`, matching pi's own runtime requirements. It relies on 1.x APIs that
+do not exist in older releases (0.84 is not compatible). Bumping the dev pins
+is the signal for when new pi APIs become usable here; document any minimum pi
+version per widget if you rely on recent APIs.
 
 ## Showcase
 
@@ -260,8 +327,8 @@ rendering. The example is structured for reference: `tool-card.ts` (the StreamCa
 renderResult wiring), `fleet-widget.ts` (the belowEditor widget +
 ↓-activation, generic over rows), `index.ts` (composition + the
 SessionViewer overlay mount), and `fake-agent.ts` (the throwaway scripted
-backend — swap it for an SDK `AgentSession`, which satisfies the same seam
-structurally):
+backend — swap it for an SDK `AgentSession` plus the streaming-message source
+adapter described above):
 
 ```bash
 pi -e ./examples/subagent-demo/index.ts
@@ -271,8 +338,8 @@ Ask the model to use `demo_agent` (a run takes ~10s: tools fire up front,
 then a slow line-by-line review phase — the window for watching). While it
 runs, press **↓ from an empty prompt** to activate the fleet widget below the
 editor (the same UX the mature subagent extensions standardized on), ↑/↓ to
-pick a session, **Enter** to open the live viewer, **esc** back to the
-transcript — the card is exactly where you left it. `/demo-view` and
+pick a session, **Enter** to open the live viewer, type + **Enter** to send,
+**Ctrl+X** to stop, or **Esc** to return to the transcript — the card is exactly where you left it. `/demo-view` and
 **Ctrl+Alt+D** remain as secondary entry points. The tool card is a
 `StreamCard`; the overlay is a `SessionViewer`.
 

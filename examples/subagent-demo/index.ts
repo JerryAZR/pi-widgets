@@ -16,8 +16,9 @@
  *     when finished; ctrl+o toggles expanded/collapsed
  *   - while it runs, press ↓ (or ←) from an empty prompt to activate the
  *     fleet widget below the editor, ↑/↓ to pick a session, Enter to watch it
- *     live in the SessionViewer overlay; s steers, x stops, esc returns to
- *     the transcript. /demo-view and Ctrl+Alt+D are secondary entry points.
+ *     live in the SessionViewer overlay; type+Enter sends, arrows/wheel scroll,
+ *     Ctrl+X stops, and Esc returns to the transcript. /demo-view and Ctrl+Alt+D
+ *     are secondary entry points.
  */
 import type {
   ExtensionAPI,
@@ -48,14 +49,15 @@ async function openViewer(
         tui,
         done: () => done(undefined),
         onStop: () => target.stop(),
-        onSteer: (message) => void target.steer(message),
-        maxBodyLines: 24, // fits a 40-row terminal inside the 85% overlay
+        onSend: (message) => target.steer(message),
       });
-      // dispose detaches the viewer's session subscription when the
-      // overlay is torn down.
-      return Object.assign(viewer, { dispose: () => viewer.dispose() });
+      // The host calls dispose, detaching the source subscription.
+      return viewer;
     },
-    { overlay: true, overlayOptions: { anchor: "center", width: "90%", maxHeight: "85%" } },
+    {
+      overlay: true,
+      overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 },
+    },
   );
 }
 

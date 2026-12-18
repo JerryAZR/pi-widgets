@@ -28,7 +28,7 @@ export interface FleetWidgetOptions<T extends FleetRow> {
   label: string;
   getRows: () => readonly T[];
   /** Open a row; the widget passes its captured ExtensionUIContext. */
-  onOpen: (ui: ExtensionUIContext, row: T) => void;
+  onOpen: (ui: ExtensionUIContext, row: T) => void | Promise<void>;
 }
 
 const MAX_ROWS = 3;
@@ -72,7 +72,9 @@ export function installFleetWidget<T extends FleetRow>(
   const handleKeys = (data: string): { consume: boolean } | undefined => {
     if (fleetTui === undefined || opts.getRows().length === 0) return undefined;
     // Only steal from a focused, empty editor — never from dialogs or overlays.
-    const focused = (fleetTui as unknown as { focusedComponent?: unknown }).focusedComponent;
+    // Public focus API; feature detection also keeps older pi versions safe.
+    const publicTui = fleetTui as TUI & { getFocusedComponent?: () => unknown };
+    const focused = publicTui.getFocusedComponent?.();
     if (!(focused instanceof Editor) || ctxUi.getEditorText() !== "") return undefined;
 
     if (!active) {
@@ -98,7 +100,14 @@ export function installFleetWidget<T extends FleetRow>(
       const row = rows()[cursor];
       active = false;
       redraw();
-      if (row !== undefined) opts.onOpen(ctxUi, row);
+      if (row !== undefined) {
+        void Promise.resolve()
+          .then(() => opts.onOpen(ctxUi, row))
+          .catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            ctxUi.notify(`Could not open viewer: ${message}`, "error");
+          });
+      }
       return { consume: true };
     }
     if (matchesKey(data, Key.escape)) {

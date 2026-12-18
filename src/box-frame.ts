@@ -41,14 +41,24 @@ export class BoxFrame implements Component {
     this.opts = opts;
   }
 
+  setTheme(theme: Theme): void {
+    this.opts.theme = theme;
+  }
+
   invalidate(): void {
     this.opts.content.invalidate();
   }
 
   render(width: number): string[] {
+    if (width <= 0) return [];
     const g = this.opts.rounded === true ? ROUNDED : SHARP;
-    const pad = Math.max(0, this.opts.padding ?? 1);
-    const innerWidth = Math.max(1, width - 2 * (pad + 1));
+    if (width === 1) {
+      const rows = this.opts.content.render(0);
+      return ["┌", ...rows.map(() => " "), "└"];
+    }
+    const requestedPad = Math.max(0, this.opts.padding ?? 1);
+    const pad = Math.min(requestedPad, Math.max(0, Math.floor((width - 2) / 2)));
+    const innerWidth = Math.max(0, width - 2 * (pad + 1));
     const border = this.opts.border ?? ((s: string) => this.opts.theme.fg("border", s));
     const bg = this.opts.bg;
 

@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.1.0
+
+Targets pi **1.10.x** (`^1.10.0`) and Node `>=22.19.0`.
+
+### Added
+
+- `SessionViewer`: opaque full-viewport live-session overlay with header,
+  dynamic subtitle/status, cached transcript rendering, follow-tail
+  `ScrollView`, keyboard/mouse-wheel scrolling, always-visible themed
+  scrollbar, live composer (`onSend`), stop (`Ctrl+X` / `onStop`), visible
+  async error line, and `onError` reporting.
+- `BoxFrame`, `AnsiLines`, and `padLineToWidth` utilities.
+- `ViewerImageBlock`; defensive rendering for current SDK roles, content
+  blocks, custom/compaction/branch/bash messages, unknown blocks, and invalid
+  message entries.
+- Compile-time SDK compatibility check in `test/sdk-types.ts`.
+
+### Changed
+
+- **Breaking:** `ViewerThinkingBlock.text` → `thinking`.
+- **Breaking:** `ViewerToolCallBlock.toolCallId` / `toolName` → `id` / `name`.
+- **Breaking:** `ViewerMessage.role` is now `string`, `content` is optional
+  `unknown`, and all fields are readonly.
+- **Breaking:** `SessionViewer` controls changed: composer is always live
+  (`onSend`, `onSteer` deprecated alias) with Enter to send; `Ctrl+X` stops;
+  Escape closes. `Home`/`End` edit the focused composer (transcript jump in
+  display-only mode).
+- `SessionViewer` now mounts full-viewport and uses pi-tui `ScrollView`/`VStack`
+  with normalized `handleMouse` wheel support for 1.10 fullscreen hosts.
+- `pi-tui`/`pi-coding-agent` peer range tightened from `*` to `^1.10.0`;
+  dev dependencies updated to `~1.10.0`; Node `>=22.19.0` declared.
+- Exported missing `MultiSelectOptions` type.
+
+### Fixed
+
+- Composer `Home`/`End` no longer scroll the transcript instead of moving the
+  composer cursor.
+- Hostile rejection values no longer cause unhandled rejections or leave the
+  pending counter stuck.
+- `null`/malformed message entries no longer crash transcript rendering.
+- Headless `maxBodyLines` now reflects the actual transcript row count with or
+  without a subtitle.
