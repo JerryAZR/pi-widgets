@@ -9,10 +9,14 @@
  * Delivery, stopping, and agent lifetime belong to the embedding extension.
  */
 import {
+  Box,
+  Container,
   Input,
   Key,
   Markdown,
   ScrollView,
+  Spacer,
+  Text,
   VStack,
   matchesKey,
   truncateToWidth,
@@ -30,15 +34,62 @@ import {
   type LayoutFrame,
 } from "@earendil-works/pi-tui/dist/layout.js";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { BoxFrame, padLineToWidth } from "./box-frame.js";
+import { padLineToWidth } from "./box-frame.js";
 import { markdownThemeFromTheme } from "./markdown.js";
+import {
+  sanitizeMarkdownText,
+  sanitizeSingleLine,
+  sanitizeToolOutput,
+} from "./sanitize.js";
 import type { LiveSessionSource, ViewerMessage } from "./types.js";
 
 const HINT_SEPARATOR = " · ";
 const DEFAULT_BODY_LINES = 30;
+const TOOL_ARG_SUMMARY_CHARS = 100;
+const TOOL_OUTPUT_PREVIEW_LINES = 7;
+const BASH_OUTPUT_PREVIEW_LINES = 6;
 
-function singleLine(value: string): string {
-  return value.replace(/[\r\n]+/g, " ⏎ ");
+type UnknownRecord = Record<string, unknown>;
+
+interface ToolResultInfo {
+  record: UnknownRecord;
+  output: string;
+}
+
+interface CachedRender {
+  width: number;
+  contextKey: string;
+  lines: string[];
+}
+
+/**
+ * Render sanitized tool/bash output as a width-aware preview: wraps to the
+ * available content width, shows at most `maxLines` visual lines, then emits
+ * an ellipsis/hidden-line indicator.
+ */
+class OutputPreview implements Component {
+  constructor(
+    private readonly text: string,
+    private readonly color: (text: string) => string,
+    private readonly muted: (text: string) => string,
+    private readonly maxLines: number,
+  ) {}
+
+  invalidate(): void {}
+
+  render(width: number): string[] {
+    const safeWidth = Math.max(1, Math.floor(width));
+    if (this.text === "") return [];
+    const wrapped = wrapTextWithAnsi(this.text, safeWidth);
+    if (wrapped.length === 0) return [];
+    const shown = wrapped.slice(0, this.maxLines);
+    const hidden = wrapped.length - shown.length;
+    const lines = shown.map((line) => this.color(line));
+    if (hidden > 0) {
+      lines.push(truncateToWidth(this.muted(`… ${hidden} more lines`), safeWidth));
+    }
+    return lines;
+  }
 }
 
 export interface SessionViewerOptions {
@@ -66,19 +117,15 @@ export interface SessionViewerOptions {
   markdownTheme?: MarkdownTheme;
 }
 
-type UnknownRecord = Record<string, unknown>;
-
 export class SessionViewer implements Component {
   private readonly opts: SessionViewerOptions;
-  private readonly box: BoxFrame;
-  private readonly body: Component;
   private readonly transcript: Component;
   private readonly scrollView: ScrollView;
   private layoutFrame: LayoutFrame | undefined;
   private readonly input: Input | undefined;
   private mdTheme: MarkdownTheme;
   private readonly unsubscribe: () => void;
-  private cache = new WeakMap<ViewerMessage, { width: number; lines: string[] }>();
+  private cache = new WeakMap<ViewerMessage, CachedRender>();
   private lastBodyHeight: number;
   private _focused = false;
   private errorMessage: string | undefined;
@@ -90,12 +137,6 @@ export class SessionViewer implements Component {
     this.opts = opts;
     this.mdTheme = opts.markdownTheme ?? markdownThemeFromTheme(opts.theme);
     this.lastBodyHeight = opts.maxBodyLines ?? DEFAULT_BODY_LINES;
-    this.body = {
-      render: (width: number) => this.renderInner(width),
-      invalidate: () => {
-        this.cache = new WeakMap();
-      },
-    };
     this.transcript = {
       render: (width: number) => this.transcriptLines(width),
       invalidate: () => {
@@ -113,9 +154,8 @@ export class SessionViewer implements Component {
       scrollbarTrackStyle: (text) => this.opts.theme.fg("scrollbarTrack", text),
       scrollbarThumbStyle: (text) => this.opts.theme.fg("scrollbarThumb", text),
     });
-    this.box = new BoxFrame({ theme: opts.theme, content: this.body });
     if (this.sendCallback() !== undefined) {
-      const input = new Input();
+      const input = new Input({ prompt: " > " });
       input.onSubmit = (value) => this.submit(value);
       input.onEscape = () => this.opts.done();
       this.input = input;
@@ -147,7 +187,6 @@ export class SessionViewer implements Component {
   setTheme(theme: Theme): void {
     this.opts.theme = theme;
     if (this.opts.markdownTheme === undefined) this.mdTheme = markdownThemeFromTheme(theme);
-    this.box.setTheme(theme);
     this.invalidate();
   }
 
@@ -183,24 +222,25 @@ export class SessionViewer implements Component {
   }
 
   render(width: number): string[] {
+    if (width <= 0) return [];
     const height = this.viewportHeight();
     if (height === 1) {
       this.layoutFrame = undefined;
-      return [padLineToWidth(truncateToWidth(this.hints(width), width), width)];
+      return [this.fitLine(this.hints(width), width)];
     }
     if (height === 2) {
       this.layoutFrame = undefined;
       return [
-        padLineToWidth(this.titleLine(width), width),
-        padLineToWidth(truncateToWidth(this.hints(width), width), width),
+        this.fitLine(this.titleLine(width), width),
+        this.fitLine(this.hints(width), width),
       ];
     }
-    return this.box.render(width);
+    return this.renderViewport(width, height);
   }
 
   invalidate(): void {
     this.cache = new WeakMap();
-    this.box.invalidate();
+    this.transcript.invalidate();
   }
 
   private isKey(
@@ -218,46 +258,54 @@ export class SessionViewer implements Component {
   private viewportHeight(): number {
     const rows = this.opts.tui?.terminal?.rows;
     if (rows !== undefined && Number.isFinite(rows) && rows > 0) return Math.floor(rows);
-    // Headless compatibility: body + box + the exact inner chrome rows.
-    const chrome = 6 + (this.input === undefined ? 0 : 2) + (this.opts.subtitle === undefined ? 0 : 1);
+    // Headless compatibility: transcript rows + the borderless chrome rows.
+    const chrome = 4 + (this.input === undefined ? 0 : 2) + (this.opts.subtitle === undefined ? 0 : 1);
     return (this.opts.maxBodyLines ?? DEFAULT_BODY_LINES) + chrome;
   }
 
-  /** Build exactly terminal.rows - 2 inner rows; BoxFrame supplies the other two. */
-  private renderInner(width: number): string[] {
-    const innerHeight = Math.max(0, this.viewportHeight() - 2);
+  /** Build exactly terminal.rows borderless viewport rows. */
+  private renderViewport(width: number, height: number): string[] {
     const input = this.input;
     const hasComposer = input !== undefined;
     const required = 1 + 1 + (hasComposer ? 1 : 0); // title, hints, composer input
-    if (innerHeight < required) {
+    if (height <= 0) {
       this.layoutFrame = undefined;
-      if (innerHeight <= 0) return [];
-      if (innerHeight === 1) return [this.hints(width)];
-      return [this.titleLine(width), this.hints(width)].slice(0, innerHeight);
+      return [];
+    }
+    if (height < required) {
+      this.layoutFrame = undefined;
+      if (height === 1) return [this.fitLine(this.hints(width), width)];
+      return [this.titleLine(width), this.hints(width)]
+        .slice(0, height)
+        .map((line) => this.fitLine(line, width));
     }
 
     let fixed = required;
-    const withFeedback = innerHeight > fixed;
+    const withFeedback = height > fixed;
     if (withFeedback) fixed++;
-    const withCaption = hasComposer && innerHeight > fixed;
+    const withCaption = hasComposer && height > fixed;
     if (withCaption) fixed++;
-    const withSubtitle = this.opts.subtitle !== undefined && innerHeight > fixed;
+    const withSubtitle = this.opts.subtitle !== undefined && height > fixed;
     if (withSubtitle) fixed++;
-    const withSpacer = innerHeight > fixed;
+    const withSpacer = height > fixed;
     if (withSpacer) fixed++;
-    this.lastBodyHeight = Math.max(1, innerHeight - fixed);
+    this.lastBodyHeight = Math.max(1, height - fixed);
 
-    const line = (render: (width: number) => string): Component => ({
+    const line = (render: (lineWidth: number) => string): Component => ({
       render: (lineWidth: number) => [render(lineWidth)],
       invalidate: () => {},
     });
     const title = line((lineWidth) => this.titleLine(lineWidth));
-    const subtitle = line((lineWidth) => truncateToWidth(
-      this.opts.theme.fg("muted", singleLine(this.opts.subtitle?.() ?? "")),
-      lineWidth,
-    ));
+    const subtitle = line((lineWidth) =>
+      this.prefixOne(
+        this.opts.theme.fg("muted", sanitizeSingleLine(this.opts.subtitle?.() ?? "")),
+        lineWidth,
+      ),
+    );
     const spacer = line(() => "");
-    const caption = line(() => this.opts.theme.fg("dim", "message"));
+    const caption = line((lineWidth) =>
+      this.prefixOne(this.opts.theme.fg("dim", "message"), lineWidth),
+    );
     const feedback = line((lineWidth) => this.feedbackLine(lineWidth));
     const hints = line((lineWidth) => this.hints(lineWidth));
     const entries: ConstructorParameters<typeof VStack>[0] = [
@@ -272,24 +320,41 @@ export class SessionViewer implements Component {
     entries.push({ component: hints, basis: 1 });
 
     const root = new VStack(entries);
-    this.layoutFrame = renderLayoutFrame(root, width, innerHeight, () => this.opts.tui?.requestRender());
-    return this.layoutFrame.lines.map((rendered) => padLineToWidth(rendered, width));
+    this.layoutFrame = renderLayoutFrame(root, width, height, () => this.opts.tui?.requestRender());
+    return this.layoutFrame.lines.map((rendered) => this.fitLine(rendered, width));
+  }
+
+  private fitLine(line: string, width: number): string {
+    return padLineToWidth(truncateToWidth(line, width), width);
+  }
+
+  /** One-space left padding shared by header/subtitle/caption/feedback/hints. */
+  private prefixOne(line: string, width: number): string {
+    if (width <= 0) return "";
+    if (width === 1) return " ";
+    return " " + truncateToWidth(line, width - 1);
   }
 
   private titleLine(width: number): string {
     const theme = this.opts.theme;
-    let title = theme.fg("accent", theme.bold(singleLine(this.opts.title)));
-    const status = this.opts.status?.().trim();
-    if (status) title += theme.fg("muted", ` — ${singleLine(status)}`);
-    return truncateToWidth(title, width);
+    let title = theme.fg("accent", theme.bold(sanitizeSingleLine(this.opts.title)));
+    const rawStatus = this.opts.status?.();
+    const status = rawStatus === undefined ? "" : sanitizeSingleLine(rawStatus).trim();
+    if (status) title += theme.fg("muted", ` — ${status}`);
+    return this.prefixOne(title, width);
   }
 
   private feedbackLine(width: number): string {
     const theme = this.opts.theme;
-    if (this.errorMessage !== undefined) return truncateToWidth(theme.fg("error", `error: ${singleLine(this.errorMessage)}`), width);
+    if (this.errorMessage !== undefined) {
+      return this.prefixOne(
+        theme.fg("error", `error: ${sanitizeSingleLine(this.errorMessage)}`),
+        width,
+      );
+    }
     const pending = this.pendingSends + this.pendingStops;
     const text = pending > 0 ? `${pending} operation${pending === 1 ? "" : "s"} pending` : "";
-    return truncateToWidth(theme.fg("dim", text), width);
+    return this.prefixOne(theme.fg("dim", text), width);
   }
 
   private hints(width: number): string {
@@ -302,10 +367,10 @@ export class SessionViewer implements Component {
     if (this.input !== undefined) pairs.push(["enter", "send"]);
     if (this.opts.onStop !== undefined) pairs.push(["ctrl+x", "stop"]);
     pairs.push(["esc", "close"]);
-    return truncateToWidth(
-      pairs.map(([key, desc]) => theme.fg("dim", key) + theme.fg("muted", ` ${desc}`)).join(theme.fg("muted", HINT_SEPARATOR)),
-      width,
-    );
+    const text = pairs
+      .map(([key, desc]) => theme.fg("dim", key) + theme.fg("muted", ` ${desc}`))
+      .join(theme.fg("muted", HINT_SEPARATOR));
+    return this.prefixOne(text, width);
   }
 
   private submit(value: string): void {
@@ -372,7 +437,7 @@ export class SessionViewer implements Component {
   }
 
   /** Route wheel input with the same public layout hit-testing used by pi-tui.
-   * The full-viewport BoxFrame places its inner layout at terminal (2, 1).
+   * The borderless full-viewport layout origin is terminal (0, 0).
    */
   private handleWheel(data: string): boolean {
     const event = this.parseWheel(data);
@@ -381,7 +446,7 @@ export class SessionViewer implements Component {
     if (frame !== undefined && this.scrollView.viewportHeight > 0) {
       let remaining = event.direction;
       const seen = new Set<ScrollView>();
-      for (const scrollView of getScrollViewsAt(frame, event.x - 2, event.y - 1)) {
+      for (const scrollView of getScrollViewsAt(frame, event.x, event.y)) {
         seen.add(scrollView);
         remaining = scrollView.scrollBy(remaining);
         if (remaining === 0 || scrollView.overscroll === "contain") break;
@@ -421,147 +486,415 @@ export class SessionViewer implements Component {
 
   private transcriptLines(width: number): string[] {
     const messages = this.opts.source.messages;
-    const out: string[] = [];
-    let tailIndex = -1;
-    for (let i = 0; i < messages.length; i++) {
-      const raw = messages[i] as unknown;
-      if (raw === null || typeof raw !== "object") continue;
-      const record = raw as UnknownRecord;
-      if (!(record.role === "custom" && record.display === false)) tailIndex = i;
-    }
+    const visible: Array<{ message: ViewerMessage; index: number }> = [];
     for (let i = 0; i < messages.length; i++) {
       const raw = messages[i] as unknown;
       if (raw === null || typeof raw !== "object") continue;
       const record = raw as UnknownRecord;
       if (record.role === "custom" && record.display === false) continue;
-      // Backends may mutate the last visible message while streaming — never cache it.
-      const message = raw as ViewerMessage;
-      const lines = i === tailIndex ? this.renderMessage(message, width) : this.cachedLines(message, width);
-      out.push(...lines, "");
+      visible.push({ message: raw as ViewerMessage, index: i });
     }
-    if (out.length > 0) out.pop();
+    const tailIndex = visible.length > 0 ? visible[visible.length - 1]!.index : -1;
+
+    // Pair toolResult messages with toolCall blocks by id up-front so result
+    // arrival/removal invalidates the owning assistant render.
+    const callIds = new Set<string>();
+    for (const { message } of visible) {
+      const record = message as unknown as UnknownRecord;
+      if (record.role !== "assistant") continue;
+      for (const block of this.blocks(record.content)) {
+        if (this.string(block.type) !== "toolCall") continue;
+        const id = this.string(block.id) ?? this.string(block.toolCallId);
+        if (id !== undefined) callIds.add(id);
+      }
+    }
+    const results = new Map<string, ToolResultInfo>();
+    const consumedResults = new Set<number>();
+    for (const { message, index } of visible) {
+      const record = message as unknown as UnknownRecord;
+      if (record.role !== "toolResult") continue;
+      const id = this.string(record.toolCallId);
+      if (id === undefined || !callIds.has(id)) continue;
+      consumedResults.add(index);
+      if (!results.has(id)) {
+        results.set(id, { record, output: this.toolResultOutput(record) });
+      }
+    }
+
+    const out: string[] = [];
+    for (const { message, index } of visible) {
+      if (consumedResults.has(index)) continue;
+      const record = message as unknown as UnknownRecord;
+      const contextKey = this.resultContextKey(record, results);
+      // Backends may mutate the last visible message while streaming — never cache it.
+      const lines = index === tailIndex
+        ? this.renderMessage(message, width, results)
+        : this.cachedLines(message, width, contextKey, results);
+      out.push(...lines);
+    }
     return out;
   }
 
-  private cachedLines(message: ViewerMessage, width: number): string[] {
-    const hit = this.cache.get(message);
-    if (hit !== undefined && hit.width === width) return hit.lines;
-    const lines = this.renderMessage(message, width);
-    this.cache.set(message, { width, lines });
-    return lines;
-  }
-
-  private renderMessage(message: ViewerMessage, width: number): string[] {
-    const record = message as unknown as UnknownRecord;
-    const role = typeof record.role === "string" ? record.role : "unknown";
-    if (role === "user") return this.renderUser(record.content, width);
-    if (role === "toolResult") return this.renderToolResult(record, width);
-    if (role === "assistant") return this.renderAssistant(record, width);
-    if (role === "compactionSummary" || role === "branchSummary") {
-      return this.renderSummary(role === "compactionSummary" ? "compaction" : "branch summary", record.summary, width);
-    }
-    if (role === "bashExecution") {
-      const command = singleLine(this.string(record.command) ?? "(unknown command)");
-      const output = this.contentText(record.output).join("\n") || "(no output)";
-      return [
-        truncateToWidth(this.opts.theme.fg("accent", `! ${command}`), width),
-        truncateToWidth(this.opts.theme.fg("dim", output.split("\n")[0] ?? ""), width),
-      ];
-    }
-    if (role === "custom") {
-      const label = singleLine(this.string(record.customType) ?? "custom");
-      return this.renderSummary(label, record.content, width);
-    }
-    return this.renderSummary(singleLine(role), record.content ?? record.summary ?? record.output ?? message, width);
-  }
-
-  private renderUser(content: unknown, width: number): string[] {
-    const parts = this.contentText(content);
-    const text = parts.length > 0 ? parts.join("\n") : "(empty user message)";
-    const lines: string[] = [];
-    for (const [index, line] of wrapTextWithAnsi(text, Math.max(1, width - 2)).entries()) {
-      const prefix = index === 0 ? this.opts.theme.fg("dim", "> ") : "  ";
-      lines.push(truncateToWidth(prefix + this.opts.theme.fg("userMessageText", line), width));
-    }
-    return lines;
-  }
-
-  private renderToolResult(message: UnknownRecord, width: number): string[] {
-    const parts = this.contentText(message.content);
-    const firstLine = parts.join("\n").split("\n").find((line) => line.trim() !== "") ?? "(no output)";
-    const glyph = this.opts.theme.fg("dim", "⎿ ");
-    const body = message.isError === true ? this.opts.theme.fg("error", firstLine) : this.opts.theme.fg("dim", firstLine);
-    return [truncateToWidth(glyph + body, width)];
-  }
-
-  private renderAssistant(message: UnknownRecord, width: number): string[] {
-    const lines: string[] = [];
-    for (const block of this.blocks(message.content)) {
-      const type = this.string(block.type) ?? "unknown";
-      if (type === "thinking") {
-        lines.push(this.opts.theme.fg("dim", "· thinking"));
-      } else if (type === "toolCall") {
-        const name = this.string(block.name) ?? this.string(block.toolName) ?? "unknown tool";
-        const args = block.arguments;
-        const argText = args !== null && typeof args === "object" && !Array.isArray(args)
-          ? Object.entries(args).map(([key, value]) => `${key}=${singleLine(typeof value === "string" ? value : this.safeStringify(value))}`).join(" ")
-          : "";
-        const head = this.opts.theme.fg("toolTitle", `▸ ${name}`);
-        lines.push(truncateToWidth(head + (argText === "" ? "" : ` ${this.opts.theme.fg("dim", argText)}`), width));
-      } else if (type === "text") {
-        lines.push(...new Markdown(this.string(block.text) ?? "", 0, 0, this.mdTheme).render(width));
-      } else if (type === "image") {
-        lines.push(this.opts.theme.fg("dim", `[image ${this.string(block.mimeType) ?? "unknown type"}]`));
+  private resultContextKey(
+    record: UnknownRecord,
+    results: Map<string, ToolResultInfo>,
+  ): string {
+    if (record.role !== "assistant") return "";
+    const parts: string[] = [];
+    for (const block of this.blocks(record.content)) {
+      if (this.string(block.type) !== "toolCall") continue;
+      const id = this.string(block.id) ?? this.string(block.toolCallId);
+      if (id === undefined) continue;
+      const result = results.get(id);
+      if (result === undefined) {
+        parts.push(`${id}:pending`);
       } else {
-        lines.push(this.opts.theme.fg("dim", `[unsupported assistant content: ${type}]`));
+        parts.push(`${id}:${result.record.isError === true ? "error" : "ok"}:${result.output}`);
       }
     }
-    if (message.stopReason === "error") {
-      lines.push(this.opts.theme.fg("error", `error: ${singleLine(this.string(message.errorMessage) ?? "unknown error")}`));
-    } else if (message.stopReason === "aborted") {
-      lines.push(this.opts.theme.fg("warning", "· aborted"));
-    } else if (lines.length === 0) {
-      lines.push(this.opts.theme.fg("dim", "(empty assistant message)"));
-    }
+    return parts.join("\u0000");
+  }
+
+  private cachedLines(
+    message: ViewerMessage,
+    width: number,
+    contextKey: string,
+    results: Map<string, ToolResultInfo>,
+  ): string[] {
+    const hit = this.cache.get(message);
+    if (hit !== undefined && hit.width === width && hit.contextKey === contextKey) return hit.lines;
+    const lines = this.renderMessage(message, width, results);
+    this.cache.set(message, { width, contextKey, lines });
     return lines;
   }
 
-  private renderSummary(label: string, value: unknown, width: number): string[] {
-    const text = this.contentText(value).join("\n") || this.safeStringify(value);
-    const lines = [this.opts.theme.fg("accent", `[${label}]`)];
-    for (const line of wrapTextWithAnsi(text, width)) lines.push(truncateToWidth(line, width));
-    return lines;
+  private renderMessage(
+    message: ViewerMessage,
+    width: number,
+    results: Map<string, ToolResultInfo>,
+  ): string[] {
+    const record = message as unknown as UnknownRecord;
+    const role = typeof record.role === "string" ? record.role : "unknown";
+    if (role === "user") return this.renderUser(record, width);
+    if (role === "toolResult") return this.renderStandaloneToolResult(record, width);
+    if (role === "assistant") return this.renderAssistant(record, width, results);
+    if (role === "compactionSummary") {
+      return this.renderSummaryBlock("compaction", record.summary ?? record.content, width);
+    }
+    if (role === "branchSummary") {
+      return this.renderSummaryBlock("branch summary", record.summary ?? record.content, width);
+    }
+    if (role === "bashExecution") return this.renderBashExecution(record, width);
+    if (role === "custom") {
+      const label = this.string(record.customType) ?? "custom";
+      return this.renderSummaryBlock(label, record.content, width);
+    }
+    return this.renderSummaryBlock(role, record.content ?? record.summary ?? record.output ?? message, width);
+  }
+
+  private renderUser(record: UnknownRecord, width: number): string[] {
+    const markdown = this.userMarkdown(record.content);
+    const text = markdown.trim() === "" ? "(empty user message)" : markdown;
+    const theme = this.opts.theme;
+    return Array.from(new Markdown(
+      text,
+      1,
+      1,
+      this.mdTheme,
+      {
+        color: (content) => theme.fg("userMessageText", content),
+        bgColor: (content) => theme.bg("userMessageBg", content),
+      },
+      {
+        preserveOrderedListMarkers: true,
+        preserveBackslashEscapes: true,
+      },
+    ).render(width));
+  }
+
+  private userMarkdown(content: unknown): string {
+    if (typeof content === "string") return sanitizeMarkdownText(content);
+    const parts: string[] = [];
+    for (const block of this.blocks(content)) {
+      const type = this.string(block.type) ?? "unknown";
+      if (type === "text") {
+        const text = this.string(block.text);
+        if (text !== undefined) parts.push(sanitizeMarkdownText(text));
+      } else if (type === "thinking") {
+        const thinking = this.string(block.thinking);
+        if (thinking !== undefined && thinking.trim() !== "") parts.push(sanitizeMarkdownText(thinking));
+      } else if (type === "image") {
+        parts.push(`[image ${sanitizeSingleLine(this.string(block.mimeType) ?? "unknown type")}]`);
+      } else {
+        parts.push(`[unsupported ${sanitizeSingleLine(type)} content]`);
+      }
+    }
+    return parts.join("\n");
+  }
+
+  private renderAssistant(
+    record: UnknownRecord,
+    width: number,
+    results: Map<string, ToolResultInfo>,
+  ): string[] {
+    const theme = this.opts.theme;
+    const container = new Container();
+    let hasVisible = false;
+    const add = (component: Component): void => {
+      container.addChild(new Spacer(1));
+      container.addChild(component);
+      hasVisible = true;
+    };
+
+    for (const block of this.blocks(record.content)) {
+      const type = this.string(block.type) ?? "unknown";
+      if (type === "text") {
+        const text = sanitizeMarkdownText(this.string(block.text) ?? "").trim();
+        if (text !== "") add(new Markdown(text, 1, 0, this.mdTheme));
+      } else if (type === "thinking") {
+        const thinking = this.string(block.thinking);
+        if (thinking !== undefined && thinking.trim() !== "") {
+          add(new Text(theme.italic(theme.fg("thinkingText", "Thinking...")), 1, 0));
+        }
+      } else if (type === "toolCall") {
+        const id = this.string(block.id) ?? this.string(block.toolCallId);
+        const result = id === undefined ? undefined : results.get(id);
+        add(this.buildToolCallBox(block, result));
+      } else if (type === "image") {
+        add(new Text(
+          theme.fg("dim", `[image ${sanitizeSingleLine(this.string(block.mimeType) ?? "unknown type")}]`),
+          1,
+          0,
+        ));
+      } else {
+        add(new Text(
+          theme.fg("dim", `[unsupported assistant content: ${sanitizeSingleLine(type)}]`),
+          1,
+          0,
+        ));
+      }
+    }
+
+    const stopReason = this.string(record.stopReason);
+    if (stopReason === "error") {
+      const message = sanitizeSingleLine(this.string(record.errorMessage) ?? "unknown error");
+      add(new Text(theme.fg("error", `error: ${message}`), 1, 0));
+    } else if (stopReason === "aborted") {
+      const rawDetail = this.string(record.errorMessage);
+      const detail = rawDetail !== undefined && rawDetail.trim() !== "" && rawDetail.trim() !== "Request was aborted"
+        ? sanitizeSingleLine(rawDetail)
+        : "";
+      add(new Text(theme.fg("warning", detail === "" ? "aborted" : `aborted: ${detail}`), 1, 0));
+    } else if (!hasVisible) {
+      add(new Text(theme.fg("dim", "(empty assistant message)"), 1, 0));
+    }
+    return Array.from(container.render(width));
+  }
+
+  private buildToolCallBox(block: UnknownRecord, result: ToolResultInfo | undefined): Component {
+    const theme = this.opts.theme;
+    const name = sanitizeSingleLine(
+      this.string(block.name)
+        ?? this.string(block.toolName)
+        ?? this.string(result?.record.toolName)
+        ?? "unknown tool",
+    );
+    const argsSummary = this.formatToolArgs(block.arguments);
+    const isError = result?.record.isError === true;
+    const bgKey = result === undefined ? "toolPendingBg" : isError ? "toolErrorBg" : "toolSuccessBg";
+    const box = new Box(1, 1, (text) => theme.bg(bgKey, text));
+    let header = theme.fg("toolTitle", theme.bold(name));
+    if (argsSummary !== "") header += ` ${theme.fg("muted", argsSummary)}`;
+    box.addChild(new Text(header, 0, 0));
+    if (result === undefined) {
+      box.addChild(new Text(theme.fg("muted", "… running"), 0, 0));
+    } else {
+      this.appendToolOutput(box, result.output, isError);
+    }
+    return box;
+  }
+
+  private renderStandaloneToolResult(record: UnknownRecord, width: number): string[] {
+    const theme = this.opts.theme;
+    const name = sanitizeSingleLine(this.string(record.toolName) ?? "tool result");
+    const isError = record.isError === true;
+    const box = new Box(1, 1, (text) => theme.bg(isError ? "toolErrorBg" : "toolSuccessBg", text));
+    box.addChild(new Text(theme.fg("toolTitle", theme.bold(name)), 0, 0));
+    this.appendToolOutput(box, this.toolResultOutput(record), isError);
+    return Array.from(box.render(width));
+  }
+
+  private appendToolOutput(box: Box, output: string, isError: boolean): void {
+    const theme = this.opts.theme;
+    if (output.trim() === "") {
+      box.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
+      return;
+    }
+    const color = isError
+      ? (text: string) => theme.fg("error", text)
+      : (text: string) => theme.fg("toolOutput", text);
+    box.addChild(new OutputPreview(
+      output,
+      color,
+      (text) => theme.fg("muted", text),
+      TOOL_OUTPUT_PREVIEW_LINES,
+    ));
+  }
+
+  private renderBashExecution(record: UnknownRecord, width: number): string[] {
+    const theme = this.opts.theme;
+    const command = sanitizeSingleLine(this.string(record.command) ?? "(unknown command)");
+    const output = this.outputTextFromUnknown(record.output);
+    const container = new Container();
+    container.addChild(new Spacer(1));
+    const box = new Box(1, 0);
+    box.addChild(new Text(theme.fg("bashMode", theme.bold(`$ ${command}`)), 0, 0));
+    if (output.trim() === "") {
+      box.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
+    } else {
+      box.addChild(new OutputPreview(
+        output,
+        (text) => theme.fg("muted", text),
+        (text) => theme.fg("muted", text),
+        BASH_OUTPUT_PREVIEW_LINES,
+      ));
+    }
+    container.addChild(box);
+    return Array.from(container.render(width));
+  }
+
+  private renderSummaryBlock(label: string, value: unknown, width: number): string[] {
+    const theme = this.opts.theme;
+    const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+    const safeLabel = sanitizeSingleLine(label);
+    box.addChild(new Text(
+      theme.fg("customMessageLabel", theme.bold(`[${safeLabel}]`)),
+      0,
+      0,
+    ));
+    box.addChild(new Spacer(1));
+    const text = this.markdownTextFromUnknown(value);
+    if (text.trim() !== "") {
+      box.addChild(new Markdown(
+        text,
+        0,
+        0,
+        this.mdTheme,
+        { color: (content) => theme.fg("customMessageText", content) },
+      ));
+    }
+    return Array.from(box.render(width));
+  }
+
+  private formatToolArgs(args: unknown): string {
+    if (args === null || args === undefined) return "";
+    let entries: Array<[string, unknown]>;
+    if (typeof args === "object" && !Array.isArray(args)) {
+      entries = Object.entries(args as Record<string, unknown>);
+    } else {
+      entries = [["args", args]];
+    }
+    if (entries.length === 0) return "";
+    const pairs = entries.map(([key, value]) => {
+      const safeKey = sanitizeSingleLine(key);
+      const safeValue = typeof value === "string"
+        ? sanitizeSingleLine(value)
+        : this.stringifyForDisplay(value);
+      return `${safeKey}=${safeValue}`;
+    });
+    let summary = pairs.join(" ");
+    if (summary.length > TOOL_ARG_SUMMARY_CHARS) {
+      summary = `${summary.slice(0, TOOL_ARG_SUMMARY_CHARS - 3)}...`;
+    }
+    return summary;
+  }
+
+  private stringifyForDisplay(value: unknown): string {
+    try {
+      const json = JSON.stringify(value, (_key, item) => {
+        if (typeof item === "string") return sanitizeSingleLine(item);
+        if (typeof item === "bigint") return item.toString();
+        return item;
+      });
+      if (json !== undefined) return sanitizeSingleLine(json);
+    } catch {
+      // Fall through to String for circular/unsupported values.
+    }
+    try {
+      return sanitizeSingleLine(String(value));
+    } catch {
+      return "unknown";
+    }
+  }
+
+  private toolResultOutput(record: UnknownRecord): string {
+    const content = record.content;
+    if (typeof content === "string") return sanitizeToolOutput(content);
+    const parts: string[] = [];
+    for (const block of this.blocks(content)) {
+      const type = this.string(block.type) ?? "unknown";
+      if (type === "text") {
+        const text = this.string(block.text);
+        if (text !== undefined) parts.push(sanitizeToolOutput(text));
+      } else if (type === "image") {
+        parts.push(`[image ${sanitizeSingleLine(this.string(block.mimeType) ?? "unknown type")}]`);
+      } else {
+        parts.push(`[unsupported ${sanitizeSingleLine(type)} content]`);
+      }
+    }
+    return parts.join("\n");
+  }
+
+  private outputTextFromUnknown(value: unknown): string {
+    if (typeof value === "string") return sanitizeToolOutput(value);
+    const parts: string[] = [];
+    for (const block of this.blocks(value)) {
+      const type = this.string(block.type) ?? "unknown";
+      if (type === "text") {
+        const text = this.string(block.text);
+        if (text !== undefined) parts.push(sanitizeToolOutput(text));
+      } else if (type === "image") {
+        parts.push(`[image ${sanitizeSingleLine(this.string(block.mimeType) ?? "unknown type")}]`);
+      } else {
+        parts.push(`[unsupported ${sanitizeSingleLine(type)} content]`);
+      }
+    }
+    return parts.join("\n");
+  }
+
+  private markdownTextFromUnknown(value: unknown): string {
+    if (typeof value === "string") return sanitizeMarkdownText(value);
+    if (Array.isArray(value)) {
+      const parts: string[] = [];
+      for (const block of this.blocks(value)) {
+        const type = this.string(block.type) ?? "unknown";
+        if (type === "text") {
+          const text = this.string(block.text);
+          if (text !== undefined) parts.push(sanitizeMarkdownText(text));
+        } else if (type === "thinking") {
+          const thinking = this.string(block.thinking);
+          if (thinking !== undefined) parts.push(sanitizeMarkdownText(thinking));
+        } else if (type === "image") {
+          parts.push(`[image ${sanitizeSingleLine(this.string(block.mimeType) ?? "unknown type")}]`);
+        } else {
+          parts.push(`[unsupported ${sanitizeSingleLine(type)} content]`);
+        }
+      }
+      return parts.join("\n");
+    }
+    if (value === undefined || value === null) return "";
+    return sanitizeMarkdownText(this.stringifyForDisplay(value));
   }
 
   private blocks(content: unknown): UnknownRecord[] {
     if (typeof content === "string") return [{ type: "text", text: content }];
     if (!Array.isArray(content)) return [];
-    return content.filter((block): block is UnknownRecord => block !== null && typeof block === "object");
-  }
-
-  private contentText(content: unknown): string[] {
-    if (typeof content === "string") return [content];
-    const out: string[] = [];
-    for (const block of this.blocks(content)) {
-      const type = this.string(block.type) ?? "unknown";
-      if (type === "text" && this.string(block.text) !== undefined) out.push(this.string(block.text)!);
-      else if (type === "thinking" && this.string(block.thinking) !== undefined) out.push(`[thinking: ${this.string(block.thinking)!}]`);
-      else if (type === "image") out.push(`[image ${this.string(block.mimeType) ?? "unknown type"}]`);
-      else if (type !== "text" && type !== "thinking") out.push(`[unsupported ${type} content]`);
-    }
-    return out;
+    return content.filter((block): block is UnknownRecord =>
+      block !== null && typeof block === "object",
+    );
   }
 
   private string(value: unknown): string | undefined {
     return typeof value === "string" ? value : undefined;
-  }
-
-  private safeStringify(value: unknown): string {
-    if (typeof value === "string") return value;
-    try {
-      return JSON.stringify(value) ?? String(value);
-    } catch {
-      return String(value);
-    }
   }
 }

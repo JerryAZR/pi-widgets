@@ -495,25 +495,35 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const ptui = await jiti.import("@earendil-works/pi-tui");
     let v = makeViewer();
     v.focused = true;
+    // Tall enough to inspect the full polished transcript at once.
+    terminal.rows = 200;
     const padded = v.render(70);
     const full = padded.join("\n");
     for (const needle of [
-      "> summarize auth",
+      "summarize auth",
       "[image image/png]",
-      "· thinking",
-      "auth",
-      "▸ read",
+      "Thinking...",
+      "Checking auth now.",
+      "read",
+      "path=src/auth.ts",
       "unsupported assistant content: mystery",
-      "⎿ 42 lines",
+      "42 lines",
       "custom.type",
+      "custom body",
       "compaction",
+      "older context",
       "branch summary",
+      "other branch",
       "error: provider failed",
-      "· aborted",
+      "aborted",
+      "write",
       "content=a ⏎ b",
-      "! git status",
-      "! printf ⏎ x",
+      "… running",
+      "git status",
+      "clean",
+      "printf ⏎ x",
       "futureRole",
+      "unsupported newBlock content",
       "running",
       "task metadata",
     ]) {
@@ -526,17 +536,33 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL display:false custom message should be hidden");
       process.exit(1);
     }
+    if (!full.includes("42 lines") || (full.match(/42 lines/g) || []).length !== 1) {
+      console.error("FAIL matched toolResult should render once inside its tool block");
+      process.exit(1);
+    }
     if (padded.some((l) => /[\r\n]/.test(l))) {
       console.error("FAIL rendered rows must never contain embedded newlines");
       process.exit(1);
     }
-    if (padded.length !== 50 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
+    if (padded.length !== 200 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
       console.error("FAIL full-viewport exact height/opacity:", padded.length, padded.map(ptui.visibleWidth));
+      process.exit(1);
+    }
+    if (padded.some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ ")) ||
+        !padded[0].startsWith(" ") || !padded.at(-1).startsWith(" ")) {
+      console.error("FAIL borderless layout should omit box chrome and left-pad header/hints");
+      process.exit(1);
+    }
+    terminal.rows = 50;
+    const fifty = v.render(70);
+    if (fifty.length !== 50 || fifty.some((l) => ptui.visibleWidth(l) !== 70)) {
+      console.error("FAIL 50-row viewport exactness:", fifty.length, fifty.map(ptui.visibleWidth));
       process.exit(1);
     }
     terminal.rows = 12;
     const short = v.render(50);
-    if (short.length !== 12 || short.some((l) => ptui.visibleWidth(l) !== 50) || !short.at(-2).includes("esc")) {
+    if (short.length !== 12 || short.some((l) => ptui.visibleWidth(l) !== 50) ||
+        !short.at(-1).includes("esc") || !short[0].startsWith(" ")) {
       console.error("FAIL resized short viewport/footer:", JSON.stringify(short));
       process.exit(1);
     }
@@ -756,10 +782,15 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const countVisible = (text) => (text.match(/L\d\d/g) || []).length;
     const noSubtitle = makeHeadless(false);
     const withSubtitle = makeHeadless(true);
-    const noSubtitleRows = countVisible(noSubtitle.render(50).join("\n"));
-    const subtitleRows = countVisible(withSubtitle.render(50).join("\n"));
-    if (noSubtitleRows !== subtitleRows || noSubtitleRows !== 2) {
-      console.error("FAIL headless maxBodyLines off-by-one:", noSubtitleRows, subtitleRows);
+    const noSubtitleText = noSubtitle.render(50).join("\n");
+    const subtitleText = withSubtitle.render(50).join("\n");
+    if (noSubtitle.scrollView.viewportHeight !== 4 || withSubtitle.scrollView.viewportHeight !== 4) {
+      console.error("FAIL headless maxBodyLines off-by-one:",
+        noSubtitle.scrollView.viewportHeight, withSubtitle.scrollView.viewportHeight);
+      process.exit(1);
+    }
+    if (countVisible(noSubtitleText) < 1 || countVisible(subtitleText) < 1) {
+      console.error("FAIL headless transcript should show content:", noSubtitleText, subtitleText);
       process.exit(1);
     }
     noSubtitle.dispose();
@@ -864,6 +895,254 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     console.log("ok SessionViewer display-only ignores composer keys, scrolls, and closes");
   }
 
+  // --- SessionViewer content sanitization ---
+  {
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const dirtyMessages = [
+      { role: "toolResult", toolCallId: "t1", content: "tool result ok\rOVERWRITE" },
+      { role: "toolResult", toolCallId: "t2", content: [{ type: "text", text: "ansi tool \x1b[5Dcursor end" }] },
+      { role: "user", content: "user line\r\nnext \x1b[31mred\x1b[0m \x1b[5D!\x07\u009b" },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "assistant **safe**\r\nsecond \x1b[5Dtail" },
+          { type: "thinking", thinking: "hidden \r\x1b[5Dthinking" },
+          {
+            type: "toolCall",
+            id: "tc-dirty",
+            name: "read\x1b[5Dx",
+            arguments: {
+              path: "src/a\x1b[5Db.ts",
+              content: "a\rb",
+              nested: { note: "x\x1b[5Dy\x07" },
+            },
+          },
+        ],
+      },
+      { role: "custom", customType: "custom\x1b[5Dtype", content: "custom body\r\nwith \x1b[5Dansi", display: true },
+      { role: "compactionSummary", summary: "compaction\r\nsummary \x1b[5Dtail" },
+      { role: "branchSummary", summary: "branch \x1b[5Dtail" },
+      { role: "bashExecution", command: "echo bad\rls", output: "out\x1b[5D!\nnext" },
+    ];
+    const dirtyViewer = new SessionViewer({
+      title: "sanitize",
+      source: {
+        messages: dirtyMessages,
+        subscribe() { return () => {}; },
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 140 }, requestRender() {} },
+      done() {},
+    });
+    const width = 64;
+    const lines = dirtyViewer.render(width);
+    const disallowed = (line) => {
+      for (let i = 0; i < line.length; i++) {
+        const code = line.charCodeAt(i);
+        if (code === 0x1b) {
+          const rest = line.slice(i);
+          let allowed = /^\x1b\[[0-9;]*m/.exec(rest);
+          if (allowed === null) {
+            allowed = /^\x1b\]8;[^\x07\x1b]*;[^\x07\x1b]*(?:\x07|\x1b\\)/.exec(rest);
+          }
+          if (allowed === null) {
+            allowed = /^\x1b_pi:[^\x07\x1b]*(?:\x07|\x1b\\)/.exec(rest);
+          }
+          if (allowed === null) {
+            return `unexpected escape at ${i}: ${JSON.stringify(rest.slice(0, 24))}`;
+          }
+          i += allowed[0].length - 1;
+          continue;
+        }
+        if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+          return `raw control U+${code.toString(16).padStart(4, "0")} at ${i}`;
+        }
+      }
+      return undefined;
+    };
+    if (lines.length !== 140) {
+      console.error("FAIL sanitize viewport height:", lines.length);
+      process.exit(1);
+    }
+    for (const [index, line] of lines.entries()) {
+      if (visibleWidth(line) !== width) {
+        console.error(`FAIL sanitize row ${index} width:`, visibleWidth(line), JSON.stringify(line));
+        process.exit(1);
+      }
+      const bad = disallowed(line);
+      if (bad !== undefined) {
+        console.error(`FAIL sanitize row ${index} terminal safety: ${bad}:`, JSON.stringify(line));
+        process.exit(1);
+      }
+    }
+    if (lines.some((line) => line.startsWith("┌") || line.startsWith("└") || line.startsWith("│ ")) ||
+        !lines[0].startsWith(" ") || !lines.at(-1).startsWith(" ")) {
+      console.error("FAIL sanitize borderless alignment:", JSON.stringify(lines));
+      process.exit(1);
+    }
+    const text = lines.join("\n");
+    for (const needle of [
+      "tool result okOVERWRITE",
+      "ansi tool cursor end",
+      "user line",
+      "next red !",
+      "assistant safe",
+      "second tail",
+      "readx",
+      "path=src/ab.ts",
+      "content=a ⏎ b",
+      "[customtype]",
+      "custom body",
+      "with ansi",
+      "[compaction]",
+      "summary tail",
+      "branch summary",
+      "branch tail",
+      "$ echo bad ⏎ ls",
+      "out!",
+      "next",
+    ]) {
+      if (!text.includes(needle)) {
+        console.error(`FAIL sanitize missing readable content ${JSON.stringify(needle)}:`, JSON.stringify(text));
+        process.exit(1);
+      }
+    }
+    for (const leaked of ["\x1b[5D", "\x1b[31m", "\r", "\u009b"]) {
+      if (text.includes(leaked)) {
+        console.error(`FAIL sanitize leaked ${JSON.stringify(leaked)}:`, JSON.stringify(text));
+        process.exit(1);
+      }
+    }
+    dirtyViewer.dispose();
+    console.log("ok SessionViewer sanitizes control/escape content across message shapes");
+  }
+
+  // --- SessionViewer polished transcript semantics + tool pairing/cache ---
+  {
+    const tokenCalls = [];
+    const auditTheme = {
+      ...theme,
+      fg: (color, text) => {
+        tokenCalls.push("fg:" + color);
+        return text;
+      },
+      bg: (color, text) => {
+        tokenCalls.push("bg:" + color);
+        return text;
+      },
+    };
+    const auditMessages = [
+      { role: "user", content: "# Heading\nuser body" },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "toolCall", id: "ok1", name: "shell", arguments: { cmd: "ls" } },
+        ],
+      },
+      { role: "toolResult", toolCallId: "ok1", toolName: "shell", content: "first output" },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "err1", name: "broken", arguments: { path: "x" } }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "err1",
+        toolName: "broken",
+        content: [{ type: "text", text: "boom" }],
+        isError: true,
+      },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "pending1", name: "waiting", arguments: { n: 1 } }],
+      },
+      { role: "toolResult", toolCallId: "orphan", toolName: "orphanTool", content: "orphan out" },
+      { role: "custom", customType: "note", content: "custom md", display: true },
+    ];
+    const auditViewer = new SessionViewer({
+      title: "audit",
+      source: { messages: auditMessages, subscribe: () => () => {} },
+      theme: auditTheme,
+      keybindings: kb,
+      tui: { terminal: { rows: 120 }, requestRender() {} },
+      done() {},
+    });
+    const auditText = auditViewer.render(70).join("\n");
+    for (const needle of [
+      "Heading", "user body", "Thinking...", "shell", "cmd=ls", "first output",
+      "broken", "path=x", "boom", "waiting", "n=1", "… running",
+      "orphanTool", "orphan out", "custom md",
+    ]) {
+      if (!auditText.includes(needle)) {
+        console.error(`FAIL audit transcript missing ${JSON.stringify(needle)}:`, JSON.stringify(auditText));
+        process.exit(1);
+      }
+    }
+    if ((auditText.match(/first output/g) || []).length !== 1) {
+      console.error("FAIL matched success result must render once with its call");
+      process.exit(1);
+    }
+    for (const token of [
+      "bg:userMessageBg", "fg:userMessageText", "fg:mdHeading",
+      "fg:thinkingText", "bg:toolPendingBg", "bg:toolSuccessBg", "bg:toolErrorBg",
+      "fg:toolTitle", "fg:toolOutput", "fg:error",
+      "bg:customMessageBg", "fg:customMessageLabel", "fg:customMessageText",
+    ]) {
+      if (!tokenCalls.includes(token)) {
+        console.error(`FAIL audit theme token not used: ${token}`, [...new Set(tokenCalls)]);
+        process.exit(1);
+      }
+    }
+    auditViewer.dispose();
+
+    // Streaming tail and paired tool-result changes update live without stale cache.
+    const updateMessages = [
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "u1", name: "read", arguments: { path: "a.txt" } }],
+      },
+    ];
+    const updateViewer = new SessionViewer({
+      title: "stream",
+      source: { messages: updateMessages, subscribe: () => () => {} },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 40 }, requestRender() {} },
+      done() {},
+    });
+    const pendingText = updateViewer.render(60).join("\n");
+    if (!pendingText.includes("… running")) {
+      console.error("FAIL pending tool call should render running state:", JSON.stringify(pendingText));
+      process.exit(1);
+    }
+    updateMessages.push({
+      role: "toolResult",
+      toolCallId: "u1",
+      toolName: "read",
+      content: [{ type: "text", text: "first result" }],
+    });
+    let updatedText = updateViewer.render(60).join("\n");
+    if (!updatedText.includes("first result") || updatedText.includes("… running")) {
+      console.error("FAIL tool result arrival should replace pending state:", JSON.stringify(updatedText));
+      process.exit(1);
+    }
+    updateMessages.at(-1).content[0].text = "second result";
+    updatedText = updateViewer.render(60).join("\n");
+    if (!updatedText.includes("second result") || updatedText.includes("first result")) {
+      console.error("FAIL streaming tool result update should bypass stale cache:", JSON.stringify(updatedText));
+      process.exit(1);
+    }
+    updateMessages.push({ role: "assistant", content: [{ type: "text", text: "done streaming" }] });
+    updatedText = updateViewer.render(60).join("\n");
+    if (!updatedText.includes("second result") || !updatedText.includes("done streaming")) {
+      console.error("FAIL cached tool pair should retain latest result:", JSON.stringify(updatedText));
+      process.exit(1);
+    }
+    updateViewer.dispose();
+    console.log("ok SessionViewer polished transcript pairing/theme/stream cache");
+  }
+
   // --- SessionViewer ScrollView mouse + scrollbar behavior ---
   {
     const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
@@ -893,15 +1172,17 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     wheelViewer.focused = true;
     const scroll = wheelViewer.scrollView;
     let frameLines = wheelViewer.render(60);
-    let geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
-    if (!scroll.isFollowingEnd || scroll.scrollTop !== 51 || scroll.viewportHeight !== 8) {
+    const scrollBox = getScrollViewBox(wheelViewer.layoutFrame, scroll);
+    let geometry = getScrollbarGeometry(scrollBox);
+    if (!scroll.isFollowingEnd || scroll.scrollTop !== 50 || scroll.viewportHeight !== 10) {
       console.error("FAIL initial ScrollView follow-end/layout", scroll.scrollTop, scroll.viewportHeight);
       process.exit(1);
     }
-    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 8 ||
+    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 10 ||
+        geometry.column !== 59 || geometry.trackTop !== scrollBox.rect.y ||
         geometry.thumbHeight >= geometry.trackHeight ||
         geometry.thumbTop + geometry.thumbHeight !== geometry.trackTop + geometry.trackHeight) {
-      console.error("FAIL scrollbar should show a real thumb at the end", geometry);
+      console.error("FAIL scrollbar should show a real thumb at the right edge of the transcript", geometry, scrollBox);
       process.exit(1);
     }
     if (!frameLines.join("\n").includes("row 29") || !frameLines.some((line) => line.includes("\x1b[42m"))) {
@@ -912,14 +1193,14 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     // SGR wheel-up over the transcript moves real ScrollView state and visible rows.
     wheelViewer.handleInput("\x1b[<64;10;5M");
     frameLines = wheelViewer.render(60);
-    if (scroll.scrollTop !== 50 || scroll.isFollowingEnd ||
+    if (scroll.scrollTop !== 49 || scroll.isFollowingEnd ||
         !frameLines.join("\n").includes("row 28") || frameLines.join("\n").includes("row 29")) {
       console.error("FAIL SGR wheel-up behavior", scroll.scrollTop, frameLines.join("\n"));
       process.exit(1);
     }
     wheelViewer.handleInput("\x1b[<65;10;5M");
     wheelViewer.render(60);
-    if (scroll.scrollTop !== 51 || !scroll.isFollowingEnd) {
+    if (scroll.scrollTop !== 50 || !scroll.isFollowingEnd) {
       console.error("FAIL SGR wheel-down should restore follow-end");
       process.exit(1);
     }
@@ -969,12 +1250,17 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const resized = wheelViewer.render(40);
     geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
     if (resized.length !== 12 || resized.some((line) => visibleWidth(line) !== 40) ||
-        scroll.viewportHeight !== 4 || geometry.trackHeight !== 4 || !scroll.isFollowingEnd) {
+        scroll.viewportHeight !== 6 || geometry.trackHeight !== 6 ||
+        geometry.column !== 39 || !scroll.isFollowingEnd) {
       console.error("FAIL ScrollView resize/opacity", resized.length, scroll.viewportHeight, geometry);
       process.exit(1);
     }
-    wheelTerminal.rows = 8;
+    wheelTerminal.rows = 6;
     const noBody = wheelViewer.render(8);
+    if (scroll.viewportHeight !== 0) {
+      console.error("FAIL expected zero body rows at rows=6", scroll.viewportHeight);
+      process.exit(1);
+    }
     wheelViewer.handleInput("\x1b[<64;10;5M");
     wheelViewer.handleInput("\x1b[A");
     wheelViewer.handleInput("\x1b[5~");
@@ -984,7 +1270,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     }
     wheelTerminal.rows = 10;
     const narrow = wheelViewer.render(8);
-    if (noBody.length !== 8 || narrow.length !== 10 ||
+    if (noBody.length !== 6 || narrow.length !== 10 ||
         [...noBody, ...narrow].some((line) => visibleWidth(line) !== 8)) {
       console.error("FAIL narrow/zero-body layout dimensions");
       process.exit(1);
@@ -1100,35 +1386,43 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       keybindings: kb,
       tui: { requestRender() {} },
       done: () => {},
-      maxBodyLines: 40,
+      maxBodyLines: 120,
     });
-    dv.render(70); // populate lastLineCount before scrolling
-    dv.handleInput("\x1b[H"); // Home — the review phase pushes ▸ find out of the tail window
-    const rendered = dv.render(70).join("\n");
-    for (const needle of ["▸ find", "▸ read", "▸ grep", "▸ ls", "⎿ "]) {
+    dv.render(70);
+    dv.handleInput("\x1b[H");
+    const renderedLines = dv.render(70);
+    const rendered = renderedLines.join("\n");
+    for (const needle of [
+      "find", "pattern=*.ts", "read", "path=src/", "grep", "ls",
+      "more lines", "Summary",
+    ]) {
       if (!rendered.includes(needle)) {
-        console.error(`FAIL demo viewer missing ${needle}`);
+        console.error(`FAIL demo viewer missing ${needle}`, JSON.stringify(rendered));
         process.exit(1);
       }
     }
-    // every rendered line pads to the full width, inside a full box with
-    // inner padding — overlays must not let the transcript bleed through, and
-    // content must not sit flush against the overlay edge
+    if (rendered.includes("… running") || rendered.includes("[ tool result ]")) {
+      console.error("FAIL paired demo tool calls should not render as pending/standalone results");
+      process.exit(1);
+    }
+    // every rendered line pads to full width; borderless fullscreen layout has
+    // no box chrome or shifted rows, and header/footer keep one-space padding.
     const ptui = await jiti.import("@earendil-works/pi-tui");
-    const padded = dv.render(70);
-    if (padded.some((l) => ptui.visibleWidth(l) !== 70)) {
-      console.error("FAIL viewer lines must pad to full width");
+    const padded = renderedLines;
+    if (padded.length !== 124 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
+      console.error("FAIL viewer lines must pad to full viewport width/height",
+        padded.length, padded.map(ptui.visibleWidth));
       process.exit(1);
     }
-    if (!padded[0].startsWith("┌") || !padded[padded.length - 1].startsWith("└")) {
-      console.error("FAIL dialog must draw a full box");
+    if (padded.some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ "))) {
+      console.error("FAIL borderless viewer must not draw box chrome");
       process.exit(1);
     }
-    if (!padded.slice(1, -1).every((l) => l.startsWith("│ "))) {
-      console.error("FAIL dialog content needs side borders + inner padding");
+    if (!padded[0].startsWith(" ") || !padded.at(-1).startsWith(" ") || !padded.at(-1).includes("esc")) {
+      console.error("FAIL borderless header/hints need left padding");
       process.exit(1);
     }
-    console.log("ok viewer lines pad to full width inside a full box");
+    console.log("ok viewer lines pad to full width in borderless fullscreen layout");
     dv.dispose();
     console.log("ok demo session runs real read-only tools end-to-end");
   }

@@ -4,21 +4,21 @@
  *
  *   tool-card.ts    — streaming a custom tool into a StreamCard (renderResult
  *                     pattern: onUpdate → partial renders, details → replay)
- *   fleet-widget.ts — belowEditor widget + ↓-from-empty-prompt activation,
- *                     the pi-native entry to the viewer (generic, copyable)
  *   this file       — mounting the SessionViewer overlay via ctx.ui.custom
  *   fake-agent.ts   — throwaway scripted backend (real read-only tools, no
  *                     model); no reference value, swap for an AgentSession
+ *
+ * Footer ownership and footer keyboard navigation belong to a footer host
+ * (for example pi-modular-footer), not to this view library. This demo only
+ * mounts the SessionViewer overlay.
  *
  * Try it:
  *   - ask the model to \"use demo_agent to survey the repo\" — the tool card is
  *     a StreamCard: spinner + activity + live tail while running, markdown
  *     when finished; ctrl+o toggles expanded/collapsed
- *   - while it runs, press ↓ (or ←) from an empty prompt to activate the
- *     fleet widget below the editor, ↑/↓ to pick a session, Enter to watch it
- *     live in the SessionViewer overlay; type+Enter sends, arrows/wheel scroll,
- *     Ctrl+X stops, and Esc returns to the transcript. /demo-view and Ctrl+Alt+D
- *     are secondary entry points.
+ *   - /demo-view or Ctrl+Alt+D opens the live viewer for the latest session;
+ *     type+Enter sends, arrows/wheel scroll, Ctrl+X stops, and Esc returns to
+ *     the transcript.
  */
 import type {
   ExtensionAPI,
@@ -27,7 +27,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { SessionViewer } from "../../src/index.ts";
 import { FakeAgentSession } from "./fake-agent.ts";
-import { installFleetWidget } from "./fleet-widget.ts";
 import { makeDemoAgentTool } from "./tool-card.ts";
 
 async function openViewer(
@@ -64,20 +63,10 @@ async function openViewer(
 export default function registerDemoExtension(pi: ExtensionAPI): void {
   const sessions: FakeAgentSession[] = [];
 
-  pi.registerTool(
-    makeDemoAgentTool(sessions, (ctxUi) => {
-      // Widget APIs need a real ui context — the first tool run is the first
-      // time we reliably have one (tintin's capture pattern).
-      installFleetWidget(ctxUi, {
-        label: "demo_agent",
-        getRows: () => sessions,
-        onOpen: (ui, session) => void openViewer(ui, session),
-      });
-    }),
-  );
+  pi.registerTool(makeDemoAgentTool(sessions));
 
   pi.registerCommand("demo-view", {
-    description: "Watch the demo subagent session (secondary entry: ↓ from the prompt opens it natively)",
+    description: "Watch the demo subagent session",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("pi-widgets is TUI-only; run pi without --mode rpc", "warning");

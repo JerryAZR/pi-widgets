@@ -7,9 +7,10 @@
  * executing pi's real read-only tools (find/read/grep/ls) so the transcript
  * the widgets render contains genuine calls and results.
  *
- * For the wiring this demo exists to showcase, see index.ts (composition),
- * tool-card.ts (StreamCard renderResult pattern) and fleet-widget.ts
- * (belowEditor widget + arrow-key activation). A real backend replaces this
+ * For the wiring this demo exists to showcase, see index.ts (composition)
+ * and tool-card.ts (StreamCard renderResult pattern). Footer navigation is
+ * owned by a footer host (e.g. pi-modular-footer), not by this view library.
+ * A real backend replaces this
  * file with an SDK AgentSession, which satisfies the committed-message seam
  * structurally (`session.subscribe(cb)` / `session.messages`). Append
  * `session.state.streamingMessage` with message_end deduplication for live output.
@@ -34,6 +35,8 @@ const lsTool = createLsToolDefinition(cwd);
 
 interface DemoMessage extends ViewerMessage {
   content: ViewerContentBlock[];
+  toolCallId?: string;
+  toolName?: string;
 }
 
 /** Scripted in-process "agent session": real tool calls, canned orchestration. */
@@ -125,7 +128,7 @@ export class FakeAgentSession implements LiveSessionSource {
     } catch (error) {
       // Thrown tool errors become isError results — also demos error rendering.
       const text = error instanceof Error ? error.message : String(error);
-      this.messages.push({ role: "toolResult", content: [{ type: "text", text }], isError: true });
+      this.messages.push({ role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }], isError: true });
       this.turnCount++;
       return text;
     }
@@ -135,6 +138,8 @@ export class FakeAgentSession implements LiveSessionSource {
       .join("\n");
     this.messages.push({
       role: "toolResult",
+      toolCallId,
+      toolName,
       content: text === "" ? [] : [{ type: "text", text }],
     });
     this.turnCount++;

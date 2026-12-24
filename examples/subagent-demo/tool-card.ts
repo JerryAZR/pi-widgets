@@ -17,7 +17,6 @@
 import type {
   AgentToolResult,
   AgentToolUpdateCallback,
-  ExtensionUIContext,
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
@@ -39,15 +38,11 @@ interface RunRecord {
   pushed: number;
 }
 
-/** Builds the demo_agent tool. `sessions` collects runs for the fleet widget
- *  and viewer; `onFirstRun` receives the ExtensionUIContext once (the demo
- *  installs the fleet widget there — widget APIs need a real ui). */
+/** Builds the demo_agent tool. `sessions` collects runs for the viewer. */
 export function makeDemoAgentTool(
   sessions: FakeAgentSession[],
-  onFirstRun?: (ui: ExtensionUIContext) => void,
 ): ReturnType<typeof defineTool> {
   const records = new Map<string, RunRecord>();
-  let onFirstRunFired = false;
 
   return defineTool({
     name: "demo_agent",
@@ -108,12 +103,7 @@ export function makeDemoAgentTool(
       params: { task: string },
       _signal: AbortSignal | undefined,
       onUpdate: AgentToolUpdateCallback<DemoDetails> | undefined,
-      ctx: { ui: ExtensionUIContext },
     ): Promise<AgentToolResult<DemoDetails>> {
-      if (onFirstRun !== undefined && !onFirstRunFired) {
-        onFirstRunFired = true;
-        onFirstRun(ctx.ui);
-      }
       const session = new FakeAgentSession();
       sessions.push(session);
       const rec: RunRecord = { session, pushed: 0 };

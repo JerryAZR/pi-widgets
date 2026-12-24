@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Demo no longer owns footer navigation: removed the below-editor fleet widget
+  and its terminal-input key handling. Footer ownership and footer keyboard
+  navigation belong to a dedicated footer host (e.g. `pi-modular-footer`);
+  `pi-widgets` supplies view components such as `SessionViewer` and `StreamCard`.
+- `SessionViewer` now renders a borderless fullscreen layout: header/subtitle/
+  caption/feedback/hints get one-space padding, the scrollbar stays at the
+  terminal's right edge over the transcript only, and wheel hit-testing uses
+  origin-(0,0) layout coordinates.
+- `SessionViewer` transcript uses pi-tui component primitives (Markdown, Box,
+  Text, Spacer, Container) with the injected Theme: paired tool call/result
+  boxes, styled thinking label and stop errors, multi-line bash output,
+  compaction/branch/custom blocks, safe unknown-role fallbacks, and
+  result-aware render caching with live streaming tails.
+- Pi-aligned sanitization: tool/bash output removes CR (joining CR-separated
+  text), strips complete terminal escapes, removes binary C0/C1 controls, and
+  expands tabs; Markdown text normalizes CRLF/CR to LF; single-line labels
+  collapse newlines.
+
 ## 0.1.0
 
 Targets pi **1.10.x** (`^1.10.0`) and Node `>=22.19.0`.

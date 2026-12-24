@@ -17,7 +17,8 @@ may still change before 1.0.
   callbacks — exactly what `ctx.ui.custom()` provides. They never call the
   extension API, so they work from every injection point: `ctx.ui.custom()`,
   `setWidget()`, `setFooter()`, `setEditorComponent()`, `renderCall`/`renderResult`,
-  and message/entry renderers.
+  and message/entry renderers. Footer ownership and footer keyboard navigation
+  belong to a footer host (such as `pi-modular-footer`), not to this library.
 - **Mechanics, not policies.** Widgets own interaction mechanics and visual
   semantics (tones, slots, key handling) — never domain vocabulary. A widget
   returns *your* values for *your* rows; it will never ship hardcoded
@@ -180,19 +181,26 @@ renderResult: (result, options, theme, context) => {
 
 ### SessionViewer — interact with a live session
 
-`SessionViewer` is an opaque, **full-viewport** overlay with a header, dynamic
-status/metadata, scrollable transcript, optional composer (`onSend`/`onSteer`),
-async error line, and keyboard footer. Assistant text renders through markdown; tool calls
-and results use compact `▸ tool args…` / `⎿ result` lines. Per-message rendering
-is cached by width, the streaming tail always refreshes, and scrolling follows
+`SessionViewer` is an opaque, **full-viewport borderless** overlay (no box
+frame) with a one-space-padded header, dynamic status/metadata, scrollable
+transcript, optional composer (`onSend`/`onSteer`), async error line, and
+keyboard footer. The transcript is component-rendered with pi-tui primitives
+through the injected Theme: user messages use Markdown with `userMessageBg`/
+`userMessageText`, assistant text/thinking/images use styled blocks, tool
+calls pair with `toolResult` messages by `toolCallId` into pending/success/
+error boxes with sanitized argument summaries and capped output previews, and
+bash/custom/compaction/branch/unknown messages use readable themed blocks.
+Per-message rendering is cached by message identity, width, and paired
+tool-result state; the streaming tail always refreshes, and scrolling follows
 the tail until you scroll up (End returns to the tail).
 
 Scrolling uses pi-tui's public `ScrollView` + `VStack` components, plus
 pi-tui's internal `dist/layout.js` helpers (`renderLayoutFrame`,
-`getScrollViewsAt`) for height allocation and wheel hit-testing; those helpers
-are not exported from pi-tui's package index and are verified against `1.10.x`.
-SGR/X10 wheel hit-testing and an always-visible `scrollbarThumb`-styled
-scrollbar are supported. "Always" keeps transcript width stable and avoids
+`getScrollViewsAt`) for height allocation and origin-(0,0) wheel hit-testing;
+those helpers are not exported from pi-tui's package index and are verified
+against `1.10.x`. SGR/X10 wheel hit-testing and an always-visible
+`scrollbarThumb`-styled scrollbar are supported; the scrollbar sits in the
+terminal's rightmost column over the transcript viewport only. "Always" keeps transcript width stable and avoids
 width-cache invalidation as overflow changes. `renderLayoutFrame` is required:
 calling `ScrollView.render(width)` directly would produce an unbounded document.
 Mouse-wheel delivery depends on the host: pi-tui's fullscreen renderer captures
@@ -324,23 +332,21 @@ tools**: the scripted session (no model, no tokens) executes `find` / `read` /
 `grep` / `ls` against your actual cwd and records genuine calls and results in
 the transcript, so both the tool card and the live viewer show real tool-call
 rendering. The example is structured for reference: `tool-card.ts` (the StreamCard
-renderResult wiring), `fleet-widget.ts` (the belowEditor widget +
-↓-activation, generic over rows), `index.ts` (composition + the
-SessionViewer overlay mount), and `fake-agent.ts` (the throwaway scripted
-backend — swap it for an SDK `AgentSession` plus the streaming-message source
-adapter described above):
+renderResult wiring), `index.ts` (composition + the SessionViewer overlay
+mount), and `fake-agent.ts` (the throwaway scripted backend — swap it for an
+SDK `AgentSession` plus the streaming-message source adapter described above).
+Footer widgets and their keyboard navigation belong to a footer host such as
+`pi-modular-footer`; this library stays a view layer:
 
 ```bash
 pi -e ./examples/subagent-demo/index.ts
 ```
 
 Ask the model to use `demo_agent` (a run takes ~10s: tools fire up front,
-then a slow line-by-line review phase — the window for watching). While it
-runs, press **↓ from an empty prompt** to activate the fleet widget below the
-editor (the same UX the mature subagent extensions standardized on), ↑/↓ to
-pick a session, **Enter** to open the live viewer, type + **Enter** to send,
-**Ctrl+X** to stop, or **Esc** to return to the transcript — the card is exactly where you left it. `/demo-view` and
-**Ctrl+Alt+D** remain as secondary entry points. The tool card is a
+then a slow line-by-line review phase — the window for watching). Open the
+live viewer with `/demo-view` or **Ctrl+Alt+D**: type + **Enter** to send,
+arrows/wheel scroll, **Ctrl+X** to stop, or **Esc** to return to the
+transcript — the card is exactly where you left it. The tool card is a
 `StreamCard`; the overlay is a `SessionViewer`.
 
 ## Development
