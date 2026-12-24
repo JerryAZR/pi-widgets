@@ -1,6 +1,6 @@
 {
   "name": "pi-widgets",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reusable TUI widgets for pi extensions, built on @earendil-works/pi-tui",
   "type": "module",
   "main": "./dist/index.js",
@@ -14,7 +14,7 @@
     "prepack": "npm run build",
     "prepublishOnly": "npm run typecheck && npm run typecheck:examples && npm test",
     "typecheck": "tsc --noEmit && tsc --noEmit --strict --skipLibCheck --module NodeNext --moduleResolution NodeNext --target ES2022 test/sdk-types.ts",
-    "typecheck:examples": "tsc -p examples/showcase && tsc -p examples/subagent-demo",
+    "typecheck:examples": "tsc -p examples/showcase && tsc -p examples/subagent-demo && tsc -p examples/session-browser",
     "test": "node test/smoke.cjs",
     "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\""
   },
@@ -28,6 +28,14 @@
     "components"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JerryAZR/pi-widgets.git"
+  },
+  "homepage": "https://github.com/JerryAZR/pi-widgets#readme",
+  "bugs": {
+    "url": "https://github.com/JerryAZR/pi-widgets/issues"
+  },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
   },
@@ -35,8 +43,8 @@
     "node": ">=22.19.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.10.0",
-    "@earendil-works/pi-tui": "^1.10.0"
+    "@earendil-works/pi-coding-agent": "~1.10.0",
+    "@earendil-works/pi-tui": "~1.10.0"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "~1.10.0",

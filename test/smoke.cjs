@@ -650,6 +650,228 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     }
     console.log("ok SessionViewer composer Home/End edit text");
 
+    // The composer is a multiline pi-tui Editor: newline inserts without
+    // submitting, and Enter submits the joined lines.
+    sent.length = 0;
+    v.dispose();
+    v = makeViewer();
+    v.focused = true;
+    v.handleInput("first line");
+    v.handleInput("\n");
+    v.handleInput("second line");
+    const multiline = v.render(70).join("\n");
+    if (!multiline.includes("first line") || !multiline.includes("second line") ||
+        !multiline.includes("─")) {
+      console.error("FAIL multiline composer render:", JSON.stringify(multiline));
+      process.exit(1);
+    }
+    v.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    if (sent[0] !== "first line\nsecond line") {
+      console.error("FAIL multiline composer submit:", JSON.stringify(sent[0]));
+      process.exit(1);
+    }
+    if (!v.input || !Array.isArray(v.input.history) || v.input.history[0] !== "first line\nsecond line") {
+      console.error("FAIL composer submit should record history:", v.input && v.input.history);
+      process.exit(1);
+    }
+    console.log("ok SessionViewer multiline editor composer");
+
+    // Queued steering/follow-up inputs render above the composer and disappear
+    // once delivered; only the first few are shown.
+    let queuedItems = [
+      { kind: "steering", text: "keep the API stable" },
+      { kind: "followUp", text: "check refresh tokens" },
+    ];
+    const queueViewer = new SessionViewer({
+      title: "Q",
+      source: {
+        messages: [{ role: "assistant", content: [{ type: "text", text: "working" }] }],
+        subscribe: () => () => {},
+        queuedMessages: () => queuedItems,
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 30 }, requestRender() {} },
+      done() {},
+      onSend() {},
+    });
+    const queuedLinesOut = queueViewer.render(80);
+    const queuedText = queuedLinesOut.join("\n");
+    if (!queuedText.includes("Steering: keep the API stable") ||
+        !queuedText.includes("Follow-up: check refresh tokens") ||
+        !queuedText.includes("── queued (2)")) {
+      console.error("FAIL queued input band missing:", JSON.stringify(queuedText));
+      process.exit(1);
+    }
+    const ruleIndex = queuedLinesOut.findIndex((line) => line.includes("queued (2)"));
+    const firstSteer = queuedLinesOut.findIndex((line) => line.includes("Steering: keep"));
+    const transcriptLine = queuedLinesOut.findIndex((line) => line.includes("working"));
+    if (transcriptLine < 0 || ruleIndex <= transcriptLine || firstSteer <= ruleIndex) {
+      console.error("FAIL queued container should be separated below transcript");
+      process.exit(1);
+    }
+    queuedItems = [
+      { kind: "steering", text: "one" },
+      { kind: "steering", text: "two" },
+      { kind: "steering", text: "three" },
+      { kind: "steering", text: "four" },
+    ];
+    const overflowText = queueViewer.render(80).join("\n");
+    if (!overflowText.includes("… +1 more queued") || !overflowText.includes("── steering (4)")) {
+      console.error("FAIL queued overflow indicator");
+      process.exit(1);
+    }
+    queuedItems = [];
+    const clearedQueue = queueViewer.render(80).join("\n");
+    if (clearedQueue.includes("Steering:") || clearedQueue.includes("Follow-up:")) {
+      console.error("FAIL queued band should clear after delivery:", JSON.stringify(clearedQueue));
+      process.exit(1);
+    }
+    queueViewer.dispose();
+
+    // Display-only queue: follow-up label, sanitized single-line text, bottom
+    // rule closing the section, and malformed queue entries ignored.
+    const displayQueueViewer = new SessionViewer({
+      title: "Q2",
+      source: {
+        messages: [{ role: "assistant", content: [{ type: "text", text: "working" }] }],
+        subscribe: () => () => {},
+        queuedMessages: () => [
+          null,
+          { kind: "bad", text: "ignored" },
+          { kind: "steering", text: 42 },
+          { kind: "followUp", text: "line1\nline2 \x1b[5Dbad" },
+        ],
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 20 }, requestRender() {} },
+      done() {},
+    });
+    const displayQueueLines = displayQueueViewer.render(80);
+    const displayQueueText = displayQueueLines.join("\n");
+    const followLine = displayQueueLines.find((line) => line.includes("Follow-up:")) ?? "";
+    if (!displayQueueText.includes("── follow-up (1)") ||
+        !followLine.includes("Follow-up: line1 ⏎ line2 bad") ||
+        followLine.includes("\x1b") ||
+        displayQueueText.includes("ignored")) {
+      console.error("FAIL display-only queued section:", JSON.stringify(displayQueueText));
+      process.exit(1);
+    }
+    const lastQueueRule = displayQueueLines.findLastIndex((line) => line.includes("──"));
+    if (lastQueueRule < 0 || displayQueueLines[lastQueueRule].includes("follow-up")) {
+      console.error("FAIL display-only queue should close with bottom rule:", JSON.stringify(displayQueueLines));
+      process.exit(1);
+    }
+    displayQueueViewer.dispose();
+
+    // Short terminal with queued rows and a multiline draft must keep exact
+    // viewport size/width and keep the composer + hints on screen.
+    const shortQueueViewer = new SessionViewer({
+      title: "short",
+      source: {
+        messages: [{ role: "assistant", content: [{ type: "text", text: "content" }] }],
+        subscribe: () => () => {},
+        queuedMessages: () => [
+          { kind: "steering", text: "q1" },
+          { kind: "steering", text: "q2" },
+          { kind: "steering", text: "q3" },
+          { kind: "steering", text: "q4" },
+          { kind: "steering", text: "q5" },
+        ],
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 8 }, requestRender() {} },
+      done() {},
+      onSend() {},
+    });
+    shortQueueViewer.focused = true;
+    for (const [index, draftLine] of ["draft one", "draft two", "draft three", "draft four", "draft five"].entries()) {
+      if (index > 0) shortQueueViewer.handleInput("\n");
+      shortQueueViewer.handleInput(draftLine);
+    }
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const shortLines = shortQueueViewer.render(40);
+    const shortText = shortLines.join("\n");
+    if (shortLines.length !== 8 || shortLines.some((line) => visibleWidth(line) !== 40) ||
+        !shortText.includes("steering (5)") || !shortText.includes("… +4 more queued") ||
+        !shortText.includes("enter") || !shortText.includes("─")) {
+      console.error("FAIL short-terminal queue/editor layout:", JSON.stringify(shortLines));
+      process.exit(1);
+    }
+    shortQueueViewer.dispose();
+
+    // Optional footer note is appended after key hints with a │ separator:
+    // plain strings are sanitized; getters receive theme and may return styled
+    // ANSI text (trusted, truncated ANSI-safely); empty notes omit separator.
+    const styledTheme = {
+      ...theme,
+      fg: (color, text) => `\x1b[${color === "accent" ? 35 : 90}m${text}\x1b[0m`,
+    };
+    let styledThemeSeen;
+    let footerNote = (activeTheme) => {
+      styledThemeSeen = activeTheme;
+      return activeTheme.fg("accent", "custom note!") + "\nsecond line";
+    };
+    const footerViewer = new SessionViewer({
+      title: "footer",
+      source: {
+        messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
+        subscribe: () => () => {},
+      },
+      theme: styledTheme,
+      keybindings: kb,
+      tui: { terminal: { rows: 20 }, requestRender() {} },
+      done() {},
+      onSend() {},
+      footerNote: (activeTheme) => footerNote(activeTheme),
+    });
+    const footerLine = footerViewer.render(140).find((line) => line.includes("custom note!")) ?? "";
+    if (styledThemeSeen !== styledTheme ||
+        !footerLine.includes("│") ||
+        !footerLine.includes("\x1b[35mcustom note!\x1b[0m second line") ||
+        footerLine.includes("\n") || !footerLine.includes("close")) {
+      console.error("FAIL styled footerNote should append themed note:", JSON.stringify(footerLine));
+      process.exit(1);
+    }
+    const narrowStyled = footerViewer.render(60);
+    if (narrowStyled.some((line) => visibleWidth(line) !== 60)) {
+      console.error("FAIL narrow styled footerNote viewport width", narrowStyled.map(visibleWidth));
+      process.exit(1);
+    }
+    footerNote = () => "   ";
+    const emptyNoteLine = footerViewer.render(140).find((line) => line.includes("close")) ?? "";
+    if (emptyNoteLine.includes("│")) {
+      console.error("FAIL empty footerNote should omit separator:", JSON.stringify(emptyNoteLine));
+      process.exit(1);
+    }
+    footerViewer.dispose();
+
+    const staticNoteViewer = new SessionViewer({
+      title: "footer-static",
+      source: { messages: [], subscribe: () => () => {} },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 12 }, requestRender() {} },
+      done() {},
+      footerNote: "static\x1b[5D note",
+    });
+    const staticNoteText = staticNoteViewer.render(140).join("\n");
+    if (!staticNoteText.includes("│ static note") || staticNoteText.includes("\x1b[5D")) {
+      console.error("FAIL static footerNote should render sanitized");
+      process.exit(1);
+    }
+    // Width truncation must keep exact viewport rows/width with footer notes.
+    const narrowNoteLines = staticNoteViewer.render(60);
+    if (narrowNoteLines.length !== 12 || narrowNoteLines.some((line) => visibleWidth(line) !== 60)) {
+      console.error("FAIL narrow footerNote render:", narrowNoteLines.length, narrowNoteLines.map(visibleWidth));
+      process.exit(1);
+    }
+    staticNoteViewer.dispose();
+    console.log("ok SessionViewer queued steering/follow-up band");
+
     // Concurrent submissions are independent; sync throws and async rejection
     // become visible errors and onError calls, never floating rejections.
     const pending = [];
@@ -793,8 +1015,27 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL headless transcript should show content:", noSubtitleText, subtitleText);
       process.exit(1);
     }
+    const withQueue = makeViewer(4, false, {
+      source: {
+        messages: headlessMessages,
+        subscribe: () => () => {},
+        queuedMessages: () => [
+          { kind: "steering", text: "queued one" },
+          { kind: "followUp", text: "queued two" },
+        ],
+      },
+    });
+    const queueHeadlessText = withQueue.render(50).join("\n");
+    if (withQueue.scrollView.viewportHeight !== 4 ||
+        !queueHeadlessText.includes("Steering: queued one") ||
+        countVisible(queueHeadlessText) < 1) {
+      console.error("FAIL headless maxBodyLines should exclude queued section chrome:",
+        withQueue.scrollView.viewportHeight, JSON.stringify(queueHeadlessText));
+      process.exit(1);
+    }
     noSubtitle.dispose();
     withSubtitle.dispose();
+    withQueue.dispose();
     console.log("ok SessionViewer headless maxBodyLines honors subtitle chrome");
   }
 
@@ -1140,6 +1381,47 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       process.exit(1);
     }
     updateViewer.dispose();
+
+    // A non-tail assistant paired with a cached tool result invalidates when
+    // the result record identity changes (record replacement, not mutation).
+    const cachedMessages = [
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "cached.txt" } }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "c1",
+        toolName: "read",
+        content: [{ type: "text", text: "cached v1" }],
+      },
+      { role: "assistant", content: [{ type: "text", text: "middle" }] },
+      { role: "assistant", content: [{ type: "text", text: "tail" }] },
+    ];
+    const cachedViewer = new SessionViewer({
+      title: "cache",
+      source: { messages: cachedMessages, subscribe: () => () => {} },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 40 }, requestRender() {} },
+      done() {},
+    });
+    if (!cachedViewer.render(60).join("\n").includes("cached v1")) {
+      console.error("FAIL cached tool pair initial render");
+      process.exit(1);
+    }
+    cachedMessages[1] = {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text: "cached v2" }],
+    };
+    const cachedUpdated = cachedViewer.render(60).join("\n");
+    if (!cachedUpdated.includes("cached v2") || cachedUpdated.includes("cached v1")) {
+      console.error("FAIL cached tool pair should invalidate on result record replacement:", JSON.stringify(cachedUpdated));
+      process.exit(1);
+    }
+    cachedViewer.dispose();
     console.log("ok SessionViewer polished transcript pairing/theme/stream cache");
   }
 
@@ -1174,11 +1456,11 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     let frameLines = wheelViewer.render(60);
     const scrollBox = getScrollViewBox(wheelViewer.layoutFrame, scroll);
     let geometry = getScrollbarGeometry(scrollBox);
-    if (!scroll.isFollowingEnd || scroll.scrollTop !== 50 || scroll.viewportHeight !== 10) {
+    if (!scroll.isFollowingEnd || scroll.scrollTop !== 51 || scroll.viewportHeight !== 9) {
       console.error("FAIL initial ScrollView follow-end/layout", scroll.scrollTop, scroll.viewportHeight);
       process.exit(1);
     }
-    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 10 ||
+    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 9 ||
         geometry.column !== 59 || geometry.trackTop !== scrollBox.rect.y ||
         geometry.thumbHeight >= geometry.trackHeight ||
         geometry.thumbTop + geometry.thumbHeight !== geometry.trackTop + geometry.trackHeight) {
@@ -1193,14 +1475,14 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     // SGR wheel-up over the transcript moves real ScrollView state and visible rows.
     wheelViewer.handleInput("\x1b[<64;10;5M");
     frameLines = wheelViewer.render(60);
-    if (scroll.scrollTop !== 49 || scroll.isFollowingEnd ||
+    if (scroll.scrollTop !== 50 || scroll.isFollowingEnd ||
         !frameLines.join("\n").includes("row 28") || frameLines.join("\n").includes("row 29")) {
       console.error("FAIL SGR wheel-up behavior", scroll.scrollTop, frameLines.join("\n"));
       process.exit(1);
     }
     wheelViewer.handleInput("\x1b[<65;10;5M");
     wheelViewer.render(60);
-    if (scroll.scrollTop !== 50 || !scroll.isFollowingEnd) {
+    if (scroll.scrollTop !== 51 || !scroll.isFollowingEnd) {
       console.error("FAIL SGR wheel-down should restore follow-end");
       process.exit(1);
     }
@@ -1250,7 +1532,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const resized = wheelViewer.render(40);
     geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
     if (resized.length !== 12 || resized.some((line) => visibleWidth(line) !== 40) ||
-        scroll.viewportHeight !== 6 || geometry.trackHeight !== 6 ||
+        scroll.viewportHeight !== 5 || geometry.trackHeight !== 5 ||
         geometry.column !== 39 || !scroll.isFollowingEnd) {
       console.error("FAIL ScrollView resize/opacity", resized.length, scroll.viewportHeight, geometry);
       process.exit(1);
@@ -1425,6 +1707,197 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     console.log("ok viewer lines pad to full width in borderless fullscreen layout");
     dv.dispose();
     console.log("ok demo session runs real read-only tools end-to-end");
+
+    // Demo steering now queues first, then a scripted checkpoint delivers it as
+    // a user message in the transcript.
+    const steeringSession = new FakeAgentSession(0);
+    const running = steeringSession.run("survey the repo");
+    await steeringSession.steer("focus on auth");
+    if (steeringSession.queuedMessages().length !== 1 ||
+        steeringSession.queuedMessages()[0].text !== "focus on auth") {
+      console.error("FAIL fake agent should queue steer before delivery:", steeringSession.queuedMessages());
+      process.exit(1);
+    }
+    await running;
+    const delivered = steeringSession.messages.some(
+      (message) => message.role === "user" && JSON.stringify(message.content).includes("focus on auth"),
+    );
+    if (!delivered || steeringSession.queuedMessages().length !== 0) {
+      console.error("FAIL fake agent should deliver queued steer at checkpoint", steeringSession.messages);
+      process.exit(1);
+    }
+    console.log("ok demo fake agent queues and delivers steers");
+  }
+
+  // --- session browser demo: fixture session loading + read-only rendering ---
+  {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const browser = await jiti.import("./examples/session-browser/index.ts");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-widgets-session-"));
+    try {
+      const now = new Date().toISOString();
+      const fixture = path.join(tmpDir, "session.jsonl");
+      const entries = [
+        { type: "session", version: 3, id: "00000000-0000-4000-8000-000000000001", timestamp: now, cwd: tmpDir },
+        { type: "model_change", id: "e1", parentId: null, timestamp: now, provider: "test", modelId: "test-model" },
+        { type: "message", id: "e2", parentId: "e1", timestamp: now, message: { role: "user", content: "Survey the repo", timestamp: Date.now() } },
+        {
+          type: "message",
+          id: "e3",
+          parentId: "e2",
+          timestamp: now,
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: "Looking at files." },
+              { type: "thinking", thinking: "hidden plan" },
+              { type: "toolCall", id: "tc-1", name: "read", arguments: { path: "src/index.ts" } },
+            ],
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          },
+        },
+        {
+          type: "message",
+          id: "e4",
+          parentId: "e3",
+          timestamp: now,
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-1",
+            toolName: "read",
+            content: [{ type: "text", text: "42 lines\nsecond line" }],
+            isError: false,
+            timestamp: Date.now(),
+          },
+        },
+        {
+          type: "message",
+          id: "e5",
+          parentId: "e4",
+          timestamp: now,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Done: **summary**." }],
+            stopReason: "stop",
+            timestamp: Date.now(),
+          },
+        },
+        { type: "compaction", id: "e6", parentId: "e5", timestamp: now, summary: "earlier context", firstKeptEntryId: "e5", tokensBefore: 42 },
+        { type: "branch_summary", id: "e7", parentId: "e6", timestamp: now, fromId: "e1", summary: "other branch" },
+        { type: "custom_message", id: "e8", parentId: "e7", timestamp: now, customType: "demo.note", content: "custom body", display: true },
+        { type: "custom_message", id: "e9", parentId: "e8", timestamp: now, customType: "demo.hidden", content: "secret", display: false },
+        { type: "session_info", id: "e10", parentId: "e9", timestamp: now, name: "demo-session" },
+      ];
+      fs.writeFileSync(fixture, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+
+      const messages = browser.loadSessionMessages(fixture);
+      const roles = messages.map((message) => message.role);
+      if (JSON.stringify(roles) !== JSON.stringify(["user", "assistant", "toolResult", "assistant", "compactionSummary", "branchSummary", "custom", "custom"])) {
+        console.error("FAIL session browser branch projection:", roles);
+        process.exit(1);
+      }
+      const dirtyLabel = browser.sessionLabel({
+        path: fixture,
+        id: "00000000-0000-4000-8000-000000000001",
+        cwd: "/tmp\x1b[5Ddir",
+        name: "bad\x1b[5Dname",
+        created: new Date(now),
+        modified: new Date(now),
+        messageCount: 3,
+        firstMessage: "x",
+        allMessagesText: "x",
+      });
+      if (dirtyLabel.includes("\x1b") || !dirtyLabel.includes("badname")) {
+        console.error("FAIL session browser selector label should be sanitized:", JSON.stringify(dirtyLabel));
+        process.exit(1);
+      }
+
+      let captured;
+      const fakeUi = {
+        async custom(factory, options) {
+          captured = {
+            options,
+            viewer: factory(
+              { terminal: { rows: 80 }, requestRender() {} },
+              theme,
+              kb,
+              () => {},
+            ),
+          };
+          return undefined;
+        },
+      };
+      await browser.openSessionViewer(fakeUi, {
+        path: fixture,
+        id: "00000000-0000-4000-8000-000000000001",
+        cwd: tmpDir,
+        name: "demo-session",
+        created: new Date(now),
+        modified: new Date(now),
+        messageCount: messages.length,
+        firstMessage: "Survey the repo",
+        allMessagesText: "Survey the repo",
+      });
+      const viewer = captured.viewer;
+      const lines = viewer.render(90);
+      const text = lines.join("\n");
+      for (const needle of [
+        "session demo-session", "recorded", "Survey the repo", "Looking at files.",
+        "Done: summary.", "42 lines", "earlier context", "other branch", "custom body",
+        "enter send", "ctrl+x stop", "esc close",
+      ]) {
+        if (!text.includes(needle)) {
+          console.error(`FAIL session browser viewer missing ${JSON.stringify(needle)}:`, JSON.stringify(text));
+          process.exit(1);
+        }
+      }
+      if (text.includes("secret")) {
+        console.error("FAIL session browser should hide display:false custom message");
+        process.exit(1);
+      }
+      if (lines.length !== 80 || lines.some((line) => visibleWidth(line) !== 90)) {
+        console.error("FAIL session browser viewer viewport opaqueness");
+        process.exit(1);
+      }
+      if (!lines.some((line) => line.includes("───"))) {
+        console.error("FAIL session browser composer should render editor borders", JSON.stringify(lines));
+        process.exit(1);
+      }
+      // Multiline composer chrome is present for demo parity; submitting
+      // enqueues a local demo steer shown in the steering container; Ctrl+X
+      // clears the demo queue.
+      viewer.focused = true;
+      viewer.handleInput("hello");
+      viewer.handleInput("\n");
+      viewer.handleInput("world");
+      const draft = viewer.render(90).join("\n");
+      if (!draft.includes("hello") || !draft.includes("world")) {
+        console.error("FAIL session browser multiline draft:", JSON.stringify(draft));
+        process.exit(1);
+      }
+      viewer.handleInput("\r");
+      await new Promise((resolve) => setImmediate(resolve));
+      const afterSend = viewer.render(90).join("\n");
+      if (!afterSend.includes("Steering: hello ⏎ world") ||
+          !afterSend.includes("── steering (1)")) {
+        console.error("FAIL session browser steering queue demo:", JSON.stringify(afterSend));
+        process.exit(1);
+      }
+      viewer.handleInput("\x18");
+      await new Promise((resolve) => setImmediate(resolve));
+      const cleared = viewer.render(90).join("\n");
+      if (cleared.includes("Steering:")) {
+        console.error("FAIL session browser Ctrl+X should clear demo queue:", JSON.stringify(cleared));
+        process.exit(1);
+      }
+      viewer.dispose();
+      console.log("ok session browser loads fixture sessions and renders composer chrome");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 
   // --- BoxFrame / AnsiLines ---

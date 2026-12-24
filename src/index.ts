@@ -28,6 +28,7 @@
 export type {
   LiveSessionSource,
   MultiSelectOptions,
+  QueuedViewerMessage,
   MultiSelectResult,
   SelectEntry,
   SelectItem,

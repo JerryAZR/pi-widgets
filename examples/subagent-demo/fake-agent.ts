@@ -22,7 +22,12 @@ import {
   createLsToolDefinition,
   createReadToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { LiveSessionSource, ViewerContentBlock, ViewerMessage } from "../../src/index.ts";
+import type {
+  LiveSessionSource,
+  QueuedViewerMessage,
+  ViewerContentBlock,
+  ViewerMessage,
+} from "../../src/index.ts";
 
 const cwd = process.cwd();
 
@@ -53,6 +58,7 @@ export class FakeAgentSession implements LiveSessionSource {
   private readonly listeners = new Set<() => void>();
   private stopped = false;
   private nextToolCallId = 1;
+  private readonly queuedSteers: string[] = [];
 
   constructor(private readonly stepDelayMs = 200) {}
 
@@ -61,6 +67,10 @@ export class FakeAgentSession implements LiveSessionSource {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  queuedMessages(): readonly QueuedViewerMessage[] {
+    return this.queuedSteers.map((text) => ({ kind: "steering" as const, text }));
   }
 
   stop(): void {
@@ -175,6 +185,7 @@ export class FakeAgentSession implements LiveSessionSource {
     const readText = await this.callTool("read", { path: firstFile, limit: 40 });
     if (this.stopped) return this.abort();
     this.notify(`⎿ ${countLines(readText)} lines`);
+    if (!(await this.drainSteers())) return this.abort();
 
     // grep → real content search
     const grepText = await this.callTool("grep", { pattern: "export", path: "src", limit: 15 });
@@ -209,7 +220,9 @@ export class FakeAgentSession implements LiveSessionSource {
       this.notify(line.length > 60 ? `${line.slice(0, 57)}…` : line);
       // eslint-disable-next-line no-await-in-loop
       if (!(await this.pause())) return this.abort();
+      if (i > 0 && i % 4 === 0 && !(await this.drainSteers())) return this.abort();
     }
+    if (!(await this.drainSteers())) return this.abort();
 
     message = this.assistant();
     this.activity = "writing summary";
@@ -221,6 +234,7 @@ export class FakeAgentSession implements LiveSessionSource {
       `- \`ls .\`: **${countLines(lsText)} entries**\n\n` +
       "Done — every call above was a real read-only tool execution.";
     await this.streamText(message, summary);
+    if (!(await this.drainSteers())) return this.abort();
     this.activity = "done";
     this.running = false;
     return summary;
@@ -230,17 +244,35 @@ export class FakeAgentSession implements LiveSessionSource {
     this.activity = "stopped";
     this.running = false;
     this.aborted = true;
+    this.queuedSteers.length = 0;
     this.assistant().content.push({ type: "text", text: "Stopped before finishing." });
+    this.notify("stopped");
     return "Stopped before finishing.";
   }
 
-  /** Mid-run user message + a short streamed reply (for the steer composer). */
+  /** Deliver queued steers at a scripted checkpoint, like the SDK turn boundary. */
+  private async drainSteers(): Promise<boolean> {
+    while (this.queuedSteers.length > 0 && !this.stopped) {
+      const text = this.queuedSteers.shift()!;
+      this.messages.push({ role: "user", content: [{ type: "text", text }] });
+      this.notify(`> ${text}`);
+      this.activity = "steering";
+      await this.streamText(this.assistant(), `Noted: *${text}*. Adjusting course.`);
+      this.activity = "responding";
+    }
+    return !this.stopped;
+  }
+
+  /** Queue a mid-run correction; delivered at the next scripted checkpoint. */
   async steer(message: string): Promise<void> {
-    this.messages.push({ role: "user", content: [{ type: "text", text: message }] });
-    this.notify(`> ${message}`);
-    this.activity = "steering";
-    await this.streamText(this.assistant(), `Noted: *${message}*. Adjusting course.`);
-    this.activity = "responding";
+    const text = message.trim();
+    if (text === "") return;
+    if (!this.running) {
+      throw new Error("Agent is not running; steering is only accepted while its task is in progress.");
+    }
+    this.queuedSteers.push(text);
+    this.activity = "steering queued";
+    this.notify(`queued steer: ${text}`);
   }
 }
 

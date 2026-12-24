@@ -159,14 +159,25 @@ export interface ViewerMessage {
   readonly isError?: boolean;
 }
 
+/** A queued-but-not-yet-delivered user input (SDK steering/follow-up queue). */
+export interface QueuedViewerMessage {
+  readonly kind: "steering" | "followUp";
+  readonly text: string;
+}
+
 /** A live in-process session or an equivalent fake/remote source.
  *
  * `messages` is read synchronously at render time; `subscribe` fires on
  * changes. AgentSession satisfies this interface structurally (see
  * test/sdk-types.ts), but its raw messages are committed-only. Hosts wanting
  * live output must append state.streamingMessage and deduplicate at message_end.
+ *
+ * `queuedMessages` is an optional live snapshot of pending inputs (e.g.
+ * AgentSession.getSteeringMessages()/getFollowUpMessages()); the viewer shows
+ * them above the composer until they are delivered as committed messages.
  */
 export interface LiveSessionSource {
   readonly messages: readonly ViewerMessage[];
   subscribe(listener: () => void): () => void;
+  queuedMessages?(): readonly QueuedViewerMessage[];
 }

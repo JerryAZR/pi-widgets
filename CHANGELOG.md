@@ -1,24 +1,60 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Demo no longer owns footer navigation: removed the below-editor fleet widget
   and its terminal-input key handling. Footer ownership and footer keyboard
   navigation belong to a dedicated footer host (e.g. `pi-modular-footer`);
   `pi-widgets` supplies view components such as `SessionViewer` and `StreamCard`.
 - `SessionViewer` now renders a borderless fullscreen layout: header/subtitle/
-  caption/feedback/hints get one-space padding, the scrollbar stays at the
-  terminal's right edge over the transcript only, and wheel hit-testing uses
-  origin-(0,0) layout coordinates.
+  feedback/hints get one-space padding, the scrollbar stays at the terminal's
+  right edge over the transcript only, and wheel hit-testing uses origin-(0,0)
+  layout coordinates.
 - `SessionViewer` transcript uses pi-tui component primitives (Markdown, Box,
   Text, Spacer, Container) with the injected Theme: paired tool call/result
   boxes, styled thinking label and stop errors, multi-line bash output,
   compaction/branch/custom blocks, safe unknown-role fallbacks, and
-  result-aware render caching with live streaming tails.
+  result-aware render caching with live streaming tails. Cache dependency
+  checks use paired tool-result record identity/error state rather than hashing
+  full output strings; assistant messages paired with a live tail result bypass
+  the cache.
 - Pi-aligned sanitization: tool/bash output removes CR (joining CR-separated
   text), strips complete terminal escapes, removes binary C0/C1 controls, and
   expands tabs; Markdown text normalizes CRLF/CR to LF; single-line labels
   collapse newlines.
+- Added optional `LiveSessionSource.queuedMessages()` and a labelled
+  `── steering (N) ──`, `── follow-up (N) ──`, or `── queued (N) ──` section
+  above the composer with dim `Steering: …` / `Follow-up: …` rows (max 3 plus
+  overflow), separated from the transcript by a rule and closed by the editor
+  border, for queued-but-undelivered inputs. The queue shrinks before the
+  composer on very short terminals. The demo fake agent now queues steers and
+  delivers them at scripted checkpoints as user messages.
+- `SessionViewer` composer upgraded from single-line `Input` to pi-tui's
+  multiline `Editor` (borderMuted borders, paddingX 1, submitted-prompt
+  history/undo/paste, Shift+Enter/Ctrl+J newline). Arrow/Home/End keys edit the
+  focused composer; PageUp/PageDown and wheel continue scrolling the
+  transcript. Editor's internal keymap follows pi-tui's active keybindings;
+  autocomplete providers (skills, slash commands, files) are not wired yet.
+- Added optional `SessionViewerOptions.footerNote` appended after the key hints
+  with a ` │ ` separator. Plain strings are sanitized and rendered with the
+  `muted` token; a `(theme)` function may return caller-styled ANSI text
+  (newlines collapsed, ANSI-aware truncation). Empty notes omit the separator.
+- `SessionViewer` pins `@earendil-works/pi-tui`/`pi-coding-agent` peers to
+  `~1.10.0`: it deep-imports pi-tui's internal `dist/layout.js`
+  (`renderLayoutFrame`, `getScrollViewsAt`) for viewport height allocation and
+  wheel hit-testing. Future minor pi-tui updates may move these internals and
+  must be validated with the smoke suite before widening the peer range.
+- Tool rendering in `SessionViewer` remains generic: paired call/result boxes
+  with sanitized argument summaries and capped output previews. It does not
+  call `session.getToolDefinition(name)?.renderCall/renderResult`, so
+  tool-specific diff/syntax-highlighted views are not yet rendered.
+- Added a tag-driven (`v*`) OIDC trusted-publishing workflow with provenance.
+- Added the `examples/session-browser` demo extension: `/demo-sessions [filter]`
+  lists recent pi sessions via `SessionManager.listAll()` and renders the
+  selected branch in `SessionViewer`; fixture-backed smoke test covers branch
+  projection, rendering, and the demo composer/stop chrome (submitting adds a
+  local demo `Steering: …` row; Ctrl+X clears the demo queue) without touching
+  real sessions.
 
 ## 0.1.0
 

@@ -1,0 +1,59 @@
+name: publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      confirm_version:
+        description: "Type the package.json version to confirm manual publication"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+
+      # Trusted publishing requires npm CLI >= 11.5.1.
+      - run: npm install -g npm@^11.5.1
+      - run: npm ci
+
+      - run: npm run typecheck
+      - run: npm run typecheck:examples
+      - run: npm test
+      - run: npm pack --dry-run
+
+      - name: Verify tag matches package version
+        if: github.event_name == 'push'
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version v$VERSION"
+            exit 1
+          fi
+
+      - name: Verify manual dispatch confirmation
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$CONFIRM_VERSION" != "$VERSION" ]; then
+            echo "::error::Manual dispatch confirmation '$CONFIRM_VERSION' does not match package.json version '$VERSION'"
+            exit 1
+          fi
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public

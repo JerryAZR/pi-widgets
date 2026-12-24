@@ -11,7 +11,7 @@
 import {
   Box,
   Container,
-  Input,
+  Editor,
   Key,
   Markdown,
   ScrollView,
@@ -20,8 +20,10 @@ import {
   VStack,
   matchesKey,
   truncateToWidth,
+  visibleWidth,
   wrapTextWithAnsi,
   type Component,
+  type EditorTheme,
   type KeybindingsManager,
   type MarkdownTheme,
   type TUI,
@@ -41,25 +43,59 @@ import {
   sanitizeSingleLine,
   sanitizeToolOutput,
 } from "./sanitize.js";
-import type { LiveSessionSource, ViewerMessage } from "./types.js";
+import type { LiveSessionSource, QueuedViewerMessage, ViewerMessage } from "./types.js";
 
 const HINT_SEPARATOR = " · ";
 const DEFAULT_BODY_LINES = 30;
 const TOOL_ARG_SUMMARY_CHARS = 100;
 const TOOL_OUTPUT_PREVIEW_LINES = 7;
 const BASH_OUTPUT_PREVIEW_LINES = 6;
+const MAX_VISIBLE_QUEUED = 3;
 
 type UnknownRecord = Record<string, unknown>;
 
 interface ToolResultInfo {
   record: UnknownRecord;
-  output: string;
+  index: number;
+  isError: boolean;
 }
+
+interface ResultCacheDependency {
+  id: string;
+  record: UnknownRecord | undefined;
+  isError: boolean;
+}
+
+interface QueuedLayout {
+  visible: QueuedViewerMessage[];
+  hidden: number;
+  rows: number;
+  bottomRule: boolean;
+  showOverflow: boolean;
+}
+
+const NO_RESULT_DEPS: readonly ResultCacheDependency[] = [];
 
 interface CachedRender {
   width: number;
-  contextKey: string;
+  deps: readonly ResultCacheDependency[];
   lines: string[];
+}
+
+function previewSanitizedValue(value: string, maxChars: number): string {
+  const budget = Math.max(1, maxChars);
+  // Bound the raw window before sanitizing so huge tool arguments (e.g. file
+  // contents) are never copied/sanitized in full just to build an arg summary.
+  const rawLimit = Math.min(value.length, budget * 4 + 64);
+  const rawTruncated = rawLimit < value.length;
+  const preview = sanitizeSingleLine(rawTruncated ? value.slice(0, rawLimit) : value);
+  if (!rawTruncated && preview.length <= budget) return preview;
+  if (preview.length >= budget) {
+    let cut = preview.slice(0, budget - 1);
+    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    return `${cut}…`;
+  }
+  return `${preview}…`;
 }
 
 /**
@@ -104,6 +140,12 @@ export interface SessionViewerOptions {
   subtitle?: () => string;
   /** Dynamic activity shown beside the title. Re-evaluated every render. */
   status?: () => string;
+  /** Optional note appended after the key hints, separated by ` │ `.
+   *  Plain strings are sanitized single-line text. A function receives the
+   *  injected Theme and may return caller-styled ANSI text (trusted content,
+   *  newlines collapsed, width-truncated ANSI-safely). Re-evaluated every render;
+   *  omitted when empty. */
+  footerNote?: string | ((theme: Theme) => string);
   /** Explicit stop/abort control, bound to Ctrl+X. */
   onStop?: () => void | Promise<void>;
   /** Submit composer text. Concurrent calls are allowed and independently tracked. */
@@ -122,7 +164,7 @@ export class SessionViewer implements Component {
   private readonly transcript: Component;
   private readonly scrollView: ScrollView;
   private layoutFrame: LayoutFrame | undefined;
-  private readonly input: Input | undefined;
+  private readonly input: Editor | undefined;
   private mdTheme: MarkdownTheme;
   private readonly unsubscribe: () => void;
   private cache = new WeakMap<ViewerMessage, CachedRender>();
@@ -155,9 +197,22 @@ export class SessionViewer implements Component {
       scrollbarThumbStyle: (text) => this.opts.theme.fg("scrollbarThumb", text),
     });
     if (this.sendCallback() !== undefined) {
-      const input = new Input({ prompt: " > " });
+      const editorTui = (opts.tui?.terminal !== undefined ? opts.tui : {
+        terminal: { rows: 24 },
+        requestRender: () => opts.tui?.requestRender(),
+      }) as TUI;
+      const editorTheme: EditorTheme = {
+        borderColor: (text) => this.opts.theme.fg("borderMuted", text),
+        selectList: {
+          selectedPrefix: (text) => this.opts.theme.fg("accent", text),
+          selectedText: (text) => this.opts.theme.fg("accent", text),
+          description: (text) => this.opts.theme.fg("muted", text),
+          scrollInfo: (text) => this.opts.theme.fg("muted", text),
+          noMatch: (text) => this.opts.theme.fg("muted", text),
+        },
+      };
+      const input = new Editor(editorTui, editorTheme, { paddingX: 1 });
       input.onSubmit = (value) => this.submit(value);
-      input.onEscape = () => this.opts.done();
       this.input = input;
     } else {
       this.input = undefined;
@@ -205,20 +260,31 @@ export class SessionViewer implements Component {
       return;
     }
     if (this.handleWheel(data)) return;
+    if (matchesKey(data, Key.ctrl("x"))) {
+      if (this.opts.onStop !== undefined) this.stop();
+      return;
+    }
+    if (this.input?.focused) {
+      // PageUp/PageDown stay available for transcript scrolling while the
+      // multiline editor owns cursor movement and editing keys.
+      if (this.isKey(data, "tui.select.pageUp", Key.pageUp)) {
+        this.scrollBy(-this.pageLines());
+        return;
+      }
+      if (this.isKey(data, "tui.select.pageDown", Key.pageDown)) {
+        this.scrollBy(this.pageLines());
+        return;
+      }
+      this.input.handleInput(data);
+      return;
+    }
     if (this.isKey(data, "tui.select.up", Key.up)) this.scrollBy(-1);
     else if (this.isKey(data, "tui.select.down", Key.down)) this.scrollBy(1);
     else if (this.isKey(data, "tui.select.pageUp", Key.pageUp)) this.scrollBy(-this.pageLines());
     else if (this.isKey(data, "tui.select.pageDown", Key.pageDown)) this.scrollBy(this.pageLines());
-    else if (matchesKey(data, Key.home)) {
-      if (this.input?.focused) this.input.handleInput(data);
-      else this.scrollToStart();
-    } else if (matchesKey(data, Key.end)) {
-      if (this.input?.focused) this.input.handleInput(data);
-      else this.scrollView.scrollToEnd();
-    }
-    else if (matchesKey(data, Key.ctrl("x"))) {
-      if (this.opts.onStop !== undefined) this.stop();
-    } else this.input?.handleInput(data);
+    else if (matchesKey(data, Key.home)) this.scrollToStart();
+    else if (matchesKey(data, Key.end)) this.scrollView.scrollToEnd();
+    else if (this.input !== undefined) this.input.handleInput(data);
   }
 
   render(width: number): string[] {
@@ -241,6 +307,7 @@ export class SessionViewer implements Component {
   invalidate(): void {
     this.cache = new WeakMap();
     this.transcript.invalidate();
+    this.input?.invalidate();
   }
 
   private isKey(
@@ -259,7 +326,14 @@ export class SessionViewer implements Component {
     const rows = this.opts.tui?.terminal?.rows;
     if (rows !== undefined && Number.isFinite(rows) && rows > 0) return Math.floor(rows);
     // Headless compatibility: transcript rows + the borderless chrome rows.
-    const chrome = 4 + (this.input === undefined ? 0 : 2) + (this.opts.subtitle === undefined ? 0 : 1);
+    // The composer is a multiline Editor: top border + one text line + bottom
+    // border minimum (3 rows).
+    const queueRows = this.layoutQueued(
+      this.readQueuedMessages(),
+      this.input !== undefined,
+      Number.MAX_SAFE_INTEGER,
+    ).rows;
+    const chrome = 4 + (this.input === undefined ? 0 : 3) + (this.opts.subtitle === undefined ? 0 : 1) + queueRows;
     return (this.opts.maxBodyLines ?? DEFAULT_BODY_LINES) + chrome;
   }
 
@@ -267,7 +341,21 @@ export class SessionViewer implements Component {
   private renderViewport(width: number, height: number): string[] {
     const input = this.input;
     const hasComposer = input !== undefined;
-    const required = 1 + 1 + (hasComposer ? 1 : 0); // title, hints, composer input
+    const editorMinRows = 3; // top border + one text line + bottom border
+    const queued = this.readQueuedMessages();
+    const queueKinds = new Set(queued.map((item) => item.kind));
+    const queueLabel = queueKinds.size === 1
+      ? (queueKinds.has("followUp") ? "follow-up" : "steering")
+      : "queued";
+    const queueTitle = `${queueLabel} (${queued.length})`;
+    const baseRequired = 1 + 1 + (hasComposer ? editorMinRows : 0); // title, hints, editor min
+    const queueLayout = this.layoutQueued(
+      queued,
+      hasComposer,
+      Math.max(0, height - baseRequired),
+    );
+    const queueRows = queueLayout.rows;
+    const required = baseRequired + queueRows;
     if (height <= 0) {
       this.layoutFrame = undefined;
       return [];
@@ -283,8 +371,6 @@ export class SessionViewer implements Component {
     let fixed = required;
     const withFeedback = height > fixed;
     if (withFeedback) fixed++;
-    const withCaption = hasComposer && height > fixed;
-    if (withCaption) fixed++;
     const withSubtitle = this.opts.subtitle !== undefined && height > fixed;
     if (withSubtitle) fixed++;
     const withSpacer = height > fixed;
@@ -303,32 +389,131 @@ export class SessionViewer implements Component {
       ),
     );
     const spacer = line(() => "");
-    const caption = line((lineWidth) =>
-      this.prefixOne(this.opts.theme.fg("dim", "message"), lineWidth),
-    );
+    const queuedLines = (lineWidth: number): string[] => {
+      if (queueRows === 0) return [];
+      const lines = [this.sectionRule(queueTitle, lineWidth)];
+      for (const item of queueLayout.visible) {
+        const label = item.kind === "followUp" ? "Follow-up" : "Steering";
+        lines.push(this.prefixOne(
+          this.opts.theme.fg("dim", `${label}: ${sanitizeSingleLine(item.text)}`),
+          lineWidth,
+        ));
+      }
+      if (queueLayout.showOverflow) {
+        lines.push(this.prefixOne(this.opts.theme.fg("dim", `… +${queueLayout.hidden} more queued`), lineWidth));
+      }
+      if (queueLayout.bottomRule) {
+        lines.push(this.fitLine(this.opts.theme.fg("borderMuted", "─".repeat(Math.max(0, lineWidth))), lineWidth));
+      }
+      return lines;
+    };
+    const queue: Component = {
+      render: (lineWidth) => queuedLines(lineWidth),
+      invalidate: () => {},
+    };
     const feedback = line((lineWidth) => this.feedbackLine(lineWidth));
     const hints = line((lineWidth) => this.hints(lineWidth));
+    const fixedEntry = (component: Component) => ({
+      component,
+      basis: 1 as const,
+      grow: 0,
+      shrink: 0,
+    });
     const entries: ConstructorParameters<typeof VStack>[0] = [
-      { component: title, basis: 1 },
+      fixedEntry(title),
     ];
-    if (withSubtitle) entries.push({ component: subtitle, basis: 1 });
-    if (withSpacer) entries.push({ component: spacer, basis: 1 });
+    if (withSubtitle) entries.push(fixedEntry(subtitle));
+    if (withSpacer) entries.push(fixedEntry(spacer));
     entries.push({ component: this.scrollView, basis: 0, grow: 1, shrink: 1, minSize: 0 });
-    if (withCaption) entries.push({ component: caption, basis: 1 });
-    if (input !== undefined) entries.push({ component: input, basis: 1 });
-    if (withFeedback) entries.push({ component: feedback, basis: 1 });
-    entries.push({ component: hints, basis: 1 });
+    if (queueRows > 0) {
+      entries.push({ component: queue, basis: queueRows, grow: 0, shrink: 0 });
+    }
+    if (input !== undefined) {
+      const fixedWithoutEditor = 2 + queueRows
+        + (withSubtitle ? 1 : 0)
+        + (withSpacer ? 1 : 0)
+        + (withFeedback ? 1 : 0);
+      const editorMaxRows = Math.max(editorMinRows, height - fixedWithoutEditor - 1);
+      entries.push({
+        component: input,
+        grow: 0,
+        shrink: 0,
+        minSize: editorMinRows,
+        maxSize: editorMaxRows,
+      });
+    }
+    if (withFeedback) entries.push(fixedEntry(feedback));
+    entries.push(fixedEntry(hints));
 
     const root = new VStack(entries);
     this.layoutFrame = renderLayoutFrame(root, width, height, () => this.opts.tui?.requestRender());
+    if (this.scrollView.viewportHeight > 0) {
+      this.lastBodyHeight = this.scrollView.viewportHeight;
+    }
     return this.layoutFrame.lines.map((rendered) => this.fitLine(rendered, width));
+  }
+
+  private readQueuedMessages(): QueuedViewerMessage[] {
+    const raw = this.opts.source.queuedMessages?.() ?? [];
+    if (!Array.isArray(raw)) return [];
+    const queued: QueuedViewerMessage[] = [];
+    for (const item of raw) {
+      if (item === null || typeof item !== "object") continue;
+      if (item.kind !== "steering" && item.kind !== "followUp") continue;
+      if (typeof item.text !== "string") continue;
+      queued.push(item);
+    }
+    return queued;
+  }
+
+  /** Fit the queued-input section into maxRows, preferring rows + overflow over hiding the composer. */
+  private layoutQueued(
+    queued: readonly QueuedViewerMessage[],
+    hasComposer: boolean,
+    maxRows: number,
+  ): QueuedLayout {
+    if (queued.length === 0 || maxRows <= 0) {
+      return { visible: [], hidden: queued.length, rows: 0, bottomRule: false, showOverflow: false };
+    }
+    const bottomRule = !hasComposer && maxRows >= 3;
+    const contentBudget = Math.max(0, maxRows - 1 - (bottomRule ? 1 : 0));
+    const maxVisible = Math.min(queued.length, MAX_VISIBLE_QUEUED);
+    let visibleCount = maxVisible;
+    while (visibleCount > 0 && visibleCount + (queued.length - visibleCount > 0 ? 1 : 0) > contentBudget) {
+      visibleCount--;
+    }
+    let hidden = queued.length - visibleCount;
+    const showOverflow = hidden > 0 && contentBudget >= 1;
+    if (visibleCount + (showOverflow ? 1 : 0) > contentBudget) {
+      visibleCount = Math.max(0, contentBudget - (showOverflow ? 1 : 0));
+      hidden = queued.length - visibleCount;
+    }
+    return {
+      visible: queued.slice(0, visibleCount),
+      hidden,
+      rows: 1 + visibleCount + (showOverflow ? 1 : 0) + (bottomRule ? 1 : 0),
+      bottomRule,
+      showOverflow,
+    };
+  }
+
+  private sectionRule(label: string, width: number): string {
+    if (width <= 0) return "";
+    const left = "── ";
+    const right = " ";
+    const available = Math.max(0, width - visibleWidth(left) - visibleWidth(right));
+    const safeLabel = truncateToWidth(label, available);
+    const used = visibleWidth(left) + visibleWidth(safeLabel) + visibleWidth(right);
+    const fill = "─".repeat(Math.max(0, width - used));
+    const theme = this.opts.theme;
+    return theme.fg("borderMuted", left) + theme.fg("muted", safeLabel) + theme.fg("borderMuted", right + fill);
   }
 
   private fitLine(line: string, width: number): string {
     return padLineToWidth(truncateToWidth(line, width), width);
   }
 
-  /** One-space left padding shared by header/subtitle/caption/feedback/hints. */
+  /** One-space left padding shared by header/subtitle/feedback/hints. */
   private prefixOne(line: string, width: number): string {
     if (width <= 0) return "";
     if (width === 1) return " ";
@@ -364,12 +549,29 @@ export class SessionViewer implements Component {
       pairs.push(["↑↓/wheel", "scroll"]);
       if (this.input === undefined) pairs.push(["home/end", "jump"]);
     }
-    if (this.input !== undefined) pairs.push(["enter", "send"]);
+    if (this.input !== undefined) {
+      pairs.push(["enter", "send"]);
+      if (width >= 90) pairs.push(["shift+enter", "newline"]);
+    }
     if (this.opts.onStop !== undefined) pairs.push(["ctrl+x", "stop"]);
     pairs.push(["esc", "close"]);
-    const text = pairs
+    let text = pairs
       .map(([key, desc]) => theme.fg("dim", key) + theme.fg("muted", ` ${desc}`))
       .join(theme.fg("muted", HINT_SEPARATOR));
+    let note = "";
+    let styled = false;
+    if (typeof this.opts.footerNote === "function") {
+      const raw = this.opts.footerNote(theme);
+      if (typeof raw === "string") {
+        note = raw.replace(/[\r\n]+/g, " ").trim();
+        styled = true;
+      }
+    } else if (this.opts.footerNote !== undefined) {
+      note = sanitizeSingleLine(this.opts.footerNote).trim();
+    }
+    if (note !== "") {
+      text += theme.fg("muted", " │ ") + (styled ? note : theme.fg("muted", note));
+    }
     return this.prefixOne(text, width);
   }
 
@@ -378,7 +580,8 @@ export class SessionViewer implements Component {
     if (message === "") return;
     const callback = this.sendCallback();
     if (callback === undefined) return;
-    this.input?.setValue("");
+    this.input?.addToHistory(message);
+    this.input?.setText("");
     this.errorMessage = undefined;
     this.pendingSends++;
     this.opts.tui?.requestRender();
@@ -517,7 +720,7 @@ export class SessionViewer implements Component {
       if (id === undefined || !callIds.has(id)) continue;
       consumedResults.add(index);
       if (!results.has(id)) {
-        results.set(id, { record, output: this.toolResultOutput(record) });
+        results.set(id, { record, index, isError: record.isError === true });
       }
     }
 
@@ -525,46 +728,79 @@ export class SessionViewer implements Component {
     for (const { message, index } of visible) {
       if (consumedResults.has(index)) continue;
       const record = message as unknown as UnknownRecord;
-      const contextKey = this.resultContextKey(record, results);
-      // Backends may mutate the last visible message while streaming — never cache it.
-      const lines = index === tailIndex
+      const deps = this.resultDependencies(record, results);
+      // Backends may mutate the last visible message while streaming — never
+      // cache it, or any cached assistant message paired with that live
+      // tool result.
+      const isLive = index === tailIndex || this.dependsOnLiveResult(deps, results, tailIndex);
+      const lines = isLive
         ? this.renderMessage(message, width, results)
-        : this.cachedLines(message, width, contextKey, results);
+        : this.cachedLines(message, width, deps, results);
       out.push(...lines);
     }
     return out;
   }
 
-  private resultContextKey(
+  private resultDependencies(
     record: UnknownRecord,
     results: Map<string, ToolResultInfo>,
-  ): string {
-    if (record.role !== "assistant") return "";
-    const parts: string[] = [];
+  ): readonly ResultCacheDependency[] {
+    if (record.role !== "assistant") return NO_RESULT_DEPS;
+    let deps: ResultCacheDependency[] | undefined;
     for (const block of this.blocks(record.content)) {
       if (this.string(block.type) !== "toolCall") continue;
       const id = this.string(block.id) ?? this.string(block.toolCallId);
       if (id === undefined) continue;
       const result = results.get(id);
-      if (result === undefined) {
-        parts.push(`${id}:pending`);
-      } else {
-        parts.push(`${id}:${result.record.isError === true ? "error" : "ok"}:${result.output}`);
+      deps ??= [];
+      deps.push({
+        id,
+        record: result?.record,
+        isError: result?.isError === true,
+      });
+    }
+    return deps ?? NO_RESULT_DEPS;
+  }
+
+  private dependsOnLiveResult(
+    deps: readonly ResultCacheDependency[],
+    results: Map<string, ToolResultInfo>,
+    tailIndex: number,
+  ): boolean {
+    for (const dep of deps) {
+      if (results.get(dep.id)?.index === tailIndex) return true;
+    }
+    return false;
+  }
+
+  private sameResultDeps(
+    a: readonly ResultCacheDependency[],
+    b: readonly ResultCacheDependency[],
+  ): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const left = a[i]!;
+      const right = b[i]!;
+      if (left.id !== right.id || left.record !== right.record || left.isError !== right.isError) {
+        return false;
       }
     }
-    return parts.join("\u0000");
+    return true;
   }
 
   private cachedLines(
     message: ViewerMessage,
     width: number,
-    contextKey: string,
+    deps: readonly ResultCacheDependency[],
     results: Map<string, ToolResultInfo>,
   ): string[] {
     const hit = this.cache.get(message);
-    if (hit !== undefined && hit.width === width && hit.contextKey === contextKey) return hit.lines;
+    if (hit !== undefined && hit.width === width && this.sameResultDeps(hit.deps, deps)) {
+      return hit.lines;
+    }
     const lines = this.renderMessage(message, width, results);
-    this.cache.set(message, { width, contextKey, lines });
+    this.cache.set(message, { width, deps, lines });
     return lines;
   }
 
@@ -700,7 +936,7 @@ export class SessionViewer implements Component {
         ?? "unknown tool",
     );
     const argsSummary = this.formatToolArgs(block.arguments);
-    const isError = result?.record.isError === true;
+    const isError = result?.isError === true;
     const bgKey = result === undefined ? "toolPendingBg" : isError ? "toolErrorBg" : "toolSuccessBg";
     const box = new Box(1, 1, (text) => theme.bg(bgKey, text));
     let header = theme.fg("toolTitle", theme.bold(name));
@@ -709,7 +945,7 @@ export class SessionViewer implements Component {
     if (result === undefined) {
       box.addChild(new Text(theme.fg("muted", "… running"), 0, 0));
     } else {
-      this.appendToolOutput(box, result.output, isError);
+      this.appendToolOutput(box, this.toolResultOutput(result.record), isError);
     }
     return box;
   }
@@ -772,9 +1008,9 @@ export class SessionViewer implements Component {
       0,
       0,
     ));
-    box.addChild(new Spacer(1));
     const text = this.markdownTextFromUnknown(value);
     if (text.trim() !== "") {
+      box.addChild(new Spacer(1));
       box.addChild(new Markdown(
         text,
         0,
@@ -795,11 +1031,12 @@ export class SessionViewer implements Component {
       entries = [["args", args]];
     }
     if (entries.length === 0) return "";
+    const maxValueChars = TOOL_ARG_SUMMARY_CHARS - 3;
     const pairs = entries.map(([key, value]) => {
       const safeKey = sanitizeSingleLine(key);
       const safeValue = typeof value === "string"
-        ? sanitizeSingleLine(value)
-        : this.stringifyForDisplay(value);
+        ? previewSanitizedValue(value, maxValueChars)
+        : this.stringifyForDisplay(value, maxValueChars);
       return `${safeKey}=${safeValue}`;
     });
     let summary = pairs.join(" ");
@@ -809,19 +1046,21 @@ export class SessionViewer implements Component {
     return summary;
   }
 
-  private stringifyForDisplay(value: unknown): string {
+  private stringifyForDisplay(value: unknown, maxChars?: number): string {
+    const format = (text: string): string =>
+      maxChars === undefined ? sanitizeSingleLine(text) : previewSanitizedValue(text, maxChars);
     try {
       const json = JSON.stringify(value, (_key, item) => {
-        if (typeof item === "string") return sanitizeSingleLine(item);
+        if (typeof item === "string") return format(item);
         if (typeof item === "bigint") return item.toString();
         return item;
       });
-      if (json !== undefined) return sanitizeSingleLine(json);
+      if (json !== undefined) return format(json);
     } catch {
       // Fall through to String for circular/unsupported values.
     }
     try {
-      return sanitizeSingleLine(String(value));
+      return format(String(value));
     } catch {
       return "unknown";
     }

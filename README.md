@@ -189,10 +189,21 @@ through the injected Theme: user messages use Markdown with `userMessageBg`/
 `userMessageText`, assistant text/thinking/images use styled blocks, tool
 calls pair with `toolResult` messages by `toolCallId` into pending/success/
 error boxes with sanitized argument summaries and capped output previews, and
-bash/custom/compaction/branch/unknown messages use readable themed blocks.
+bash/custom/compaction/branch/unknown messages use readable themed blocks. If
+the source exposes `queuedMessages()` (SDK steering/follow-up queue), pending
+inputs render as dim `Steering: …` / `Follow-up: …` rows in a labelled section
+(`── steering (N) ──`, `── follow-up (N) ──`, or `── queued (N) ──` for mixed
+kinds) between the transcript and composer (up to 3 shown, overflow
+summarized; the queue shrinks before the composer on very short terminals),
+separated from the transcript by a rule and from the composer by the editor
+border; they disappear when delivered.
+Tool rendering is generic: the viewer does not call
+`session.getToolDefinition(name)?.renderCall/renderResult`, so tool-specific
+views such as diffs or syntax highlighting are not rendered yet.
 Per-message rendering is cached by message identity, width, and paired
-tool-result state; the streaming tail always refreshes, and scrolling follows
-the tail until you scroll up (End returns to the tail).
+tool-result record identity/error state; the streaming tail (and assistant
+messages paired with a live tail result) always refreshes, and scrolling
+follows the tail until you scroll up (End returns to the tail).
 
 Scrolling uses pi-tui's public `ScrollView` + `VStack` components, plus
 pi-tui's internal `dist/layout.js` helpers (`renderLayoutFrame`,
@@ -214,14 +225,31 @@ occlusion.
 Controls:
 
 - **Type, then Enter** — submit the composer (`onSend`, or deprecated
-  `onSteer`). The composer exists only when a send callback is supplied; a
-  display-only viewer ignores printable text, Enter, and Ctrl+X. Submissions may
-  be concurrent; each Promise is tracked and settled by the viewer.
-- **↑ / ↓ / PageUp / PageDown** — navigate the transcript. **Home / End** jump to the top/bottom in display-only mode; when a composer is present and focused they edit the composer text, matching pi's editor.
+  `onSteer`). The composer is a multiline pi-tui Editor (borderMuted top/bottom
+  borders, paddingX 1, history/undo/paste); `Shift+Enter` / `Ctrl+J` inserts a
+  newline. It exists only when a send callback is supplied; a display-only
+  viewer ignores printable text and Enter (an explicit `onStop` callback still
+  receives Ctrl+X). Submitted prompts are added to the Editor's history;
+  Editor's own keymap uses pi-tui's active keybindings. Submissions may be
+  concurrent; each Promise is tracked and settled by the viewer. Autocomplete
+  providers (skills/slash commands/files) are not wired into the overlay yet.
+- **↑ / ↓ / ← / → / Home / End** — move the cursor/edit within the focused
+  composer. In display-only mode (or when the composer is not focused), ↑/↓
+  scroll the transcript and Home/End jump to top/bottom.
+- **PageUp / PageDown** — scroll the transcript (with or without a composer).
 - **Mouse wheel** — scroll the transcript (SGR and legacy X10 encodings, when
   the host delivers mouse events).
 - **Ctrl+X** — invoke the explicit `onStop` callback when supplied.
 - **Escape** — close only the viewer; stopping/disposal is never implicit.
+
+`footerNote` appends a note after the key hints with a ` │ ` separator, e.g.
+`enter send · ctrl+x stop · esc close │ 2 agents running`. A plain string is
+sanitized single-line text and uses the `muted` theme token; a function receives
+the injected `Theme` and may return caller-styled ANSI text (trusted content:
+newlines collapse to spaces and width truncation is ANSI-safe). Empty notes omit
+the separator and functions are re-evaluated every render, so theme changes
+re-style the note. Do not interpolate untrusted text into a styled function
+result without sanitizing it first.
 
 `onSend`, `onStop`, and `onError` are callback-driven: the widget knows nothing
 about steering policy or agent lifetime. Sync throws and async rejections are
@@ -230,7 +258,8 @@ rejections. `setTheme()` rebinds replacement themes, and `dispose()` removes the
 source subscription.
 
 It binds to a `LiveSessionSource`: anything exposing `messages` and
-`subscribe`. Raw SDK `AgentSession.messages` satisfies the committed-message
+`subscribe`, plus optional `queuedMessages()` for SDK steering/follow-up
+queues. Raw SDK `AgentSession.messages` satisfies the committed-message
 interface structurally (compile-time checked in `test/sdk-types.ts`), **but does
 not include the in-flight assistant message**. For live SDK output, use a small
 source adapter whose getter appends `session.state.streamingMessage` and skips
@@ -253,6 +282,10 @@ const source = {
       : committed;
   },
   subscribe: (listener: () => void) => session.subscribe(listener),
+  queuedMessages: () => [
+    ...session.getSteeringMessages().map((text) => ({ kind: "steering" as const, text })),
+    ...session.getFollowUpMessages().map((text) => ({ kind: "followUp" as const, text })),
+  ],
 };
 
 await ctx.ui.custom<undefined>(
@@ -305,11 +338,20 @@ and none of it is interactive.
 pi bundles its core packages, so this library declares them as `peerDependencies`
 and never bundles them. Local development pins them in `devDependencies`.
 
-This release targets pi **1.10.x** (peer range `^1.10.0`) and requires Node
+This release targets pi **1.10.x** (peer range `~1.10.0`) and requires Node
 `>=22.19.0`, matching pi's own runtime requirements. It relies on 1.x APIs that
-do not exist in older releases (0.84 is not compatible). Bumping the dev pins
-is the signal for when new pi APIs become usable here; document any minimum pi
-version per widget if you rely on recent APIs.
+do not exist in older releases (0.84 is not compatible). The peer range is
+tightened to `~1.10.0` for this release because `SessionViewer` deep-imports
+pi-tui's internal `dist/layout.js`; validate the smoke suite before widening it
+for new pi-tui minors. Bumping the dev pins is the signal for when new pi APIs
+become usable here; document any minimum pi version per widget if you rely on
+recent APIs.
+
+Releases are published from `v*` tags by `.github/workflows/publish.yml` using
+npm trusted publishing (OIDC) with provenance. Configure the trusted publisher
+on npm before pushing the tag; the workflow verifies the tag matches
+`package.json` and runs typecheck, example typecheck, smoke tests, and
+`npm pack --dry-run` before publishing.
 
 ## Showcase
 
@@ -344,10 +386,25 @@ pi -e ./examples/subagent-demo/index.ts
 
 Ask the model to use `demo_agent` (a run takes ~10s: tools fire up front,
 then a slow line-by-line review phase — the window for watching). Open the
-live viewer with `/demo-view` or **Ctrl+Alt+D**: type + **Enter** to send,
-arrows/wheel scroll, **Ctrl+X** to stop, or **Esc** to return to the
-transcript — the card is exactly where you left it. The tool card is a
+live viewer with `/demo-view` or **Ctrl+Alt+D**: while the run is active, type
++ **Enter** to queue a steer (shown above the composer until the next scripted
+checkpoint delivers it), arrows/wheel scroll, **Ctrl+X** to stop, or **Esc** to
+return to the transcript — the card is exactly where you left it. The tool card is a
 `StreamCard`; the overlay is a `SessionViewer`.
+
+A third example browses existing pi sessions instead of a live fake agent. It
+uses the public `SessionManager.listAll()` / `SessionManager.open()` APIs,
+lets you filter recent sessions, and renders the active branch in a
+`SessionViewer` (compaction/branch/custom entries included, hidden custom
+messages skipped). The viewer shows the full composer/stop chrome for demo
+parity; submitting text adds a local demo `Steering: …` entry above the
+composer (viewed only, recorded messages are not modified), and Ctrl+X clears
+the demo queue:
+
+```bash
+pi -e ./examples/session-browser/index.ts
+# then: /demo-sessions [filter]
+```
 
 ## Development
 
@@ -355,7 +412,7 @@ transcript — the card is exactly where you left it. The tool card is a
 npm install
 npm run build             # dist/ for publication
 npm run typecheck         # library
-npm run typecheck:examples  # showcase + sources, jiti-style imports
+npm run typecheck:examples  # all three examples, jiti-style imports
 npm test                  # headless state-machine smoke test (via jiti)
 ```
 
