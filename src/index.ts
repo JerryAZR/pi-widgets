@@ -45,7 +45,15 @@ export type {
 } from "./types.js";
 
 // Tier 2 — components for custom compositions
-export { AnsiLines, BoxFrame, padLineToWidth, type AnsiLinesOptions, type BoxFrameOptions } from "./box-frame.js";
+export {
+  AnsiLines,
+  BoxFrame,
+  HeaderBox,
+  padLineToWidth,
+  type AnsiLinesOptions,
+  type BoxFrameOptions,
+  type HeaderBoxOptions,
+} from "./box-frame.js";
 export { DialogFrame, type DialogFrameOptions } from "./dialog-frame.js";
 export { SelectDialog, select, type SelectDialogConfig } from "./select.js";
 export { MultiSelectDialog, multiSelect, type MultiSelectDialogConfig } from "./multi-select.js";

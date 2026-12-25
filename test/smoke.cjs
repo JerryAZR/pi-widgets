@@ -544,13 +544,23 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL rendered rows must never contain embedded newlines");
       process.exit(1);
     }
+    const stripAnsi = (line) => line.replace(/\x1b\[[0-9;]*m/g, "");
+    const headerTop = stripAnsi(padded[0]);
+    const headerSubtitle = stripAnsi(padded[1]);
+    const headerBottom = stripAnsi(padded[2]);
+    if (!headerTop.startsWith("╭─ ") || !headerTop.includes("T — running") || !headerTop.endsWith("╮") ||
+        !headerSubtitle.startsWith("│ ") || !headerSubtitle.includes("task metadata") || !headerSubtitle.endsWith("│") ||
+        !/^╰─+╯$/.test(headerBottom)) {
+      console.error("FAIL header should be boxed separately from transcript:", JSON.stringify(padded.slice(0, 5)));
+      process.exit(1);
+    }
     if (padded.length !== 200 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
       console.error("FAIL full-viewport exact height/opacity:", padded.length, padded.map(ptui.visibleWidth));
       process.exit(1);
     }
-    if (padded.some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ ")) ||
-        !padded[0].startsWith(" ") || !padded.at(-1).startsWith(" ")) {
-      console.error("FAIL borderless layout should omit box chrome and left-pad header/hints");
+    if (padded.slice(3, -1).some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ ")) ||
+        !padded.at(-1).startsWith(" ")) {
+      console.error("FAIL transcript should stay unboxed and hints left-padded");
       process.exit(1);
     }
     terminal.rows = 50;
@@ -562,7 +572,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     terminal.rows = 12;
     const short = v.render(50);
     if (short.length !== 12 || short.some((l) => ptui.visibleWidth(l) !== 50) ||
-        !short.at(-1).includes("esc") || !short[0].startsWith(" ")) {
+        !short.at(-1).includes("esc") || !short[0].startsWith("╭")) {
       console.error("FAIL resized short viewport/footer:", JSON.stringify(short));
       process.exit(1);
     }
@@ -572,9 +582,28 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const twoRows = v.render(50);
     if (oneRow.length !== 1 || twoRows.length !== 2 ||
         [...oneRow, ...twoRows].some((l) => ptui.visibleWidth(l) !== 50) ||
-        !oneRow[0].includes("esc") || !twoRows[1].includes("esc")) {
+        !oneRow[0].includes("esc") || !twoRows[1].includes("esc") ||
+        !twoRows[0].startsWith("╭")) {
       console.error("FAIL tiny viewport exactness", oneRow, twoRows);
       process.exit(1);
+    }
+    for (const rows of [3, 4, 5]) {
+      const tiny = new SessionViewer({
+        title: "tiny",
+        source: { messages: [], subscribe: () => () => {} },
+        theme,
+        keybindings: kb,
+        tui: { terminal: { rows }, requestRender() {} },
+        done() {},
+        onSend() {},
+      });
+      const tinyLines = tiny.render(80);
+      if (tinyLines.length !== rows || tinyLines.some((l) => ptui.visibleWidth(l) !== 80) ||
+          !tinyLines[0].startsWith("╭") || !tinyLines.at(-1).includes("esc")) {
+        console.error(`FAIL tiny viewport rows=${rows}:`, JSON.stringify(tinyLines));
+        process.exit(1);
+      }
+      tiny.dispose();
     }
     terminal.rows = 50;
     console.log("ok SessionViewer SDK messages + opaque full viewport/resize/footer");
@@ -796,8 +825,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     const shortLines = shortQueueViewer.render(40);
     const shortText = shortLines.join("\n");
     if (shortLines.length !== 8 || shortLines.some((line) => visibleWidth(line) !== 40) ||
-        !shortText.includes("steering (5)") || !shortText.includes("… +4 more queued") ||
-        !shortText.includes("enter") || !shortText.includes("─")) {
+        !shortText.includes("steering (5)") || !shortText.includes("Steering: q1") ||
+        shortText.includes("more queued") || !shortText.includes("enter") || !shortText.includes("─")) {
       console.error("FAIL short-terminal queue/editor layout:", JSON.stringify(shortLines));
       process.exit(1);
     }
@@ -1217,9 +1246,11 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
         process.exit(1);
       }
     }
-    if (lines.some((line) => line.startsWith("┌") || line.startsWith("└") || line.startsWith("│ ")) ||
-        !lines[0].startsWith(" ") || !lines.at(-1).startsWith(" ")) {
-      console.error("FAIL sanitize borderless alignment:", JSON.stringify(lines));
+    const sanitizeHeaderBottom = lines[1].replace(/\x1b\[[0-9;]*m/g, "");
+    if (sanitizeHeaderBottom !== `╰${"─".repeat(width - 2)}╯` ||
+        lines.slice(2, -1).some((line) => line.startsWith("┌") || line.startsWith("└") || line.startsWith("│ ")) ||
+        !lines[0].startsWith("╭") || !lines.at(-1).startsWith(" ")) {
+      console.error("FAIL sanitize header/transcript alignment:", JSON.stringify(lines.slice(0, 5)));
       process.exit(1);
     }
     const text = lines.join("\n");
@@ -1687,8 +1718,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL paired demo tool calls should not render as pending/standalone results");
       process.exit(1);
     }
-    // every rendered line pads to full width; borderless fullscreen layout has
-    // no box chrome or shifted rows, and header/footer keep one-space padding.
+    // every rendered line pads to full width; the header is boxed while the
+    // transcript stays unboxed and the hints row keeps one-space padding.
     const ptui = await jiti.import("@earendil-works/pi-tui");
     const padded = renderedLines;
     if (padded.length !== 124 || padded.some((l) => ptui.visibleWidth(l) !== 70)) {
@@ -1696,15 +1727,16 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
         padded.length, padded.map(ptui.visibleWidth));
       process.exit(1);
     }
-    if (padded.some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ "))) {
-      console.error("FAIL borderless viewer must not draw box chrome");
+    if (padded.slice(2, -1).some((l) => l.startsWith("┌") || l.startsWith("└") || l.startsWith("│ "))) {
+      console.error("FAIL transcript must not draw box chrome");
       process.exit(1);
     }
-    if (!padded[0].startsWith(" ") || !padded.at(-1).startsWith(" ") || !padded.at(-1).includes("esc")) {
-      console.error("FAIL borderless header/hints need left padding");
+    if (!padded[0].startsWith("╭") || !padded[1].startsWith("╰") ||
+        !padded.at(-1).startsWith(" ") || !padded.at(-1).includes("esc")) {
+      console.error("FAIL boxed header/hints alignment");
       process.exit(1);
     }
-    console.log("ok viewer lines pad to full width in borderless fullscreen layout");
+    console.log("ok viewer lines pad to full width with boxed header and unboxed transcript");
     dv.dispose();
     console.log("ok demo session runs real read-only tools end-to-end");
 
@@ -1900,9 +1932,113 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     }
   }
 
-  // --- BoxFrame / AnsiLines ---
-  const { AnsiLines, BoxFrame } = await jiti.import("./src/box-frame.ts");
+  // --- BoxFrame / HeaderBox / AnsiLines ---
+  const { AnsiLines, BoxFrame, HeaderBox } = await jiti.import("./src/box-frame.ts");
   const ptui0 = await jiti.import("@earendil-works/pi-tui");
+  {
+    const header = new HeaderBox({
+      theme,
+      title: (t) => t.fg("accent", "Title") + t.fg("muted", " — live"),
+      subtitle: (t) => t.fg("muted", "subtitle line"),
+      rounded: true,
+    });
+    const rows = header.render(36);
+    if (!rows[0].startsWith("╭─ ") || !rows[0].includes("Title — live") || !rows[0].endsWith("╮") ||
+        !rows[1].startsWith("│ ") || !rows[1].includes("subtitle line") || !rows[1].endsWith("│") ||
+        !rows[2].startsWith("╰") || !rows[2].endsWith("╯") ||
+        rows.some((line) => ptui0.visibleWidth(line) !== 36)) {
+      console.error("FAIL HeaderBox render:", JSON.stringify(rows));
+      process.exit(1);
+    }
+    const noBottom = new HeaderBox({
+      theme,
+      title: () => "compact",
+      bottomBorder: false,
+    }).render(24);
+    if (noBottom.length !== 1 || !noBottom[0].startsWith("┌─ ") || !noBottom[0].endsWith("┐") ||
+        ptui0.visibleWidth(noBottom[0]) !== 24) {
+      console.error("FAIL HeaderBox bottomBorder:false:", JSON.stringify(noBottom));
+      process.exit(1);
+    }
+    const noBottomSubtitle = new HeaderBox({
+      theme,
+      title: () => "compact",
+      subtitle: () => "subtitle row",
+      bottomBorder: false,
+    }).render(24);
+    if (noBottomSubtitle.length !== 2 ||
+        !noBottomSubtitle[0].startsWith("┌─ ") ||
+        !noBottomSubtitle[1].includes("subtitle row") ||
+        noBottomSubtitle[1].includes("│") ||
+        noBottomSubtitle.some((line) => ptui0.visibleWidth(line) !== 24)) {
+      console.error("FAIL HeaderBox no-bottom subtitle row:", JSON.stringify(noBottomSubtitle));
+      process.exit(1);
+    }
+    const multilineHeader = new HeaderBox({
+      theme,
+      title: () => "line one\nline two",
+      subtitle: () => "sub one\r\nsub two",
+      rounded: true,
+    }).render(40);
+    if (multilineHeader.some((line) => /[\r\n]/.test(line)) ||
+        !multilineHeader[0].includes("line one line two") ||
+        !multilineHeader[1].includes("sub one sub two") ||
+        multilineHeader.some((line) => ptui0.visibleWidth(line) !== 40)) {
+      console.error("FAIL HeaderBox single-line normalization:", JSON.stringify(multilineHeader));
+      process.exit(1);
+    }
+    for (const width of [1, 2, 5]) {
+      const edgeRows = new HeaderBox({
+        theme,
+        title: () => "T",
+        subtitle: () => "S",
+        rounded: true,
+      }).render(width);
+      if (edgeRows.length !== 3 || edgeRows.some((line) => ptui0.visibleWidth(line) !== width)) {
+        console.error(`FAIL HeaderBox narrow width ${width}:`, JSON.stringify(edgeRows));
+        process.exit(1);
+      }
+    }
+    const ansiTheme = {
+      ...theme,
+      fg: (_color, text) => `\x1b[35m${text}\x1b[0m`,
+    };
+    const ansiHeader = new HeaderBox({
+      theme: ansiTheme,
+      title: () => `long title ${'x'.repeat(100)}`,
+      subtitle: () => "ansi subtitle",
+      rounded: true,
+    });
+    const ansiRows = ansiHeader.render(24);
+    if (ansiRows.some((line) => ptui0.visibleWidth(line) !== 24) ||
+        ansiRows.some((line) => /[\r\n]/.test(line)) ||
+        !ansiRows[0].includes("\x1b[35m")) {
+      console.error("FAIL HeaderBox ANSI-aware truncation:", JSON.stringify(ansiRows));
+      process.exit(1);
+    }
+    const switchTheme = {
+      ...theme,
+      fg: (color, text) => `[${color}]${text}`,
+    };
+    const switchHeader = new HeaderBox({
+      theme,
+      title: (activeTheme) => activeTheme.fg("accent", "X"),
+    });
+    switchHeader.setTheme(switchTheme);
+    if (!switchHeader.render(24)[0].includes("[accent]X")) {
+      console.error("FAIL HeaderBox setTheme should reskin callbacks");
+      process.exit(1);
+    }
+    const { HeaderBox: HeaderBoxFromIndex } = await jiti.import("./src/index.ts");
+    const indexRows = typeof HeaderBoxFromIndex === "function"
+      ? new HeaderBoxFromIndex({ theme, title: () => "indexed" }).render(20)
+      : [];
+    if (indexRows.length === 0 || !indexRows[0].includes("indexed") ||
+        ptui0.visibleWidth(indexRows[0]) !== 20) {
+      console.error("FAIL HeaderBox should be exported from package entry");
+      process.exit(1);
+    }
+  }
   {
     const content = { render: () => ["hello", "x".repeat(200), ""], invalidate: () => {} };
     const box = new BoxFrame({ theme, content });
@@ -1950,7 +2086,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       console.error("FAIL AnsiLines must re-read lines each render");
       process.exit(1);
     }
-    console.log("ok BoxFrame corners/width/truncate/rounded/bg + AnsiLines bridge");
+    console.log("ok BoxFrame/HeaderBox chrome + AnsiLines bridge");
   }
 
   console.log("\nall smoke tests passed");

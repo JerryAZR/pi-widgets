@@ -1,6 +1,6 @@
 {
   "name": "pi-widgets",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Reusable TUI widgets for pi extensions, built on @earendil-works/pi-tui",
   "type": "module",
   "main": "./dist/index.js",

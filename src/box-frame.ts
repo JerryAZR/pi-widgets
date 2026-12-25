@@ -81,6 +81,89 @@ export class BoxFrame implements Component {
   }
 }
 
+export interface HeaderBoxOptions {
+  theme: Theme;
+  /** Caller-styled title/status embedded in the top border; re-evaluated each
+   *  render. Single-line only: newlines collapse to spaces. */
+  title: (theme: Theme) => string;
+  /** Optional caller-styled subtitle rendered as one row inside the box; omitted
+   *  when undefined. Single-line only: newlines collapse to spaces, so multi-line
+   *  subtitles are not supported (compose multiple rows with `BoxFrame` + a
+   *  multi-line content component instead). */
+  subtitle?: ((theme: Theme) => string) | undefined;
+  /** Draw the bottom border (default true). */
+  bottomBorder?: boolean | undefined;
+  /** Rounded corners ╭╮╰╯ instead of sharp ┌┐└┘. */
+  rounded?: boolean | undefined;
+  /** Border styler; default `theme.fg("border", …)`. */
+  border?: ((s: string) => string) | undefined;
+}
+
+/** Compact titled banner: title/status on the top border, optional one-row
+ *  subtitle inside, optional bottom border. It is intentionally single-line:
+ *  title and subtitle newlines collapse to spaces and cannot create extra rows
+ *  (use `BoxFrame` with a multi-line content component for that). Re-evaluated
+ *  each render so theme switches and dynamic callbacks stay live, with
+ *  ANSI-aware truncation. */
+export class HeaderBox implements Component {
+  private readonly opts: HeaderBoxOptions;
+
+  constructor(opts: HeaderBoxOptions) {
+    this.opts = opts;
+  }
+
+  setTheme(theme: Theme): void {
+    this.opts.theme = theme;
+  }
+
+  invalidate(): void {
+    // Stateless: callbacks are re-evaluated on every render.
+  }
+
+  render(width: number): string[] {
+    if (width <= 0) return [];
+    const theme = this.opts.theme;
+    const border = this.opts.border ?? ((text: string) => theme.fg("border", text));
+    const g = this.opts.rounded === true ? ROUNDED : SHARP;
+    const singleLine = (text: string): string => text.replace(/[\r\n]+/g, " ");
+    const withBottom = this.opts.bottomBorder !== false;
+    const rows: string[] = [];
+    if (width < 6) {
+      rows.push(border(width === 1 ? g.tl : `${g.tl}${"─".repeat(Math.max(0, width - 2))}${g.tr}`));
+    } else {
+      const innerWidth = width - 2;
+      const left = "─ ";
+      const right = " ";
+      const labelMax = Math.max(0, innerWidth - visibleWidth(left) - visibleWidth(right));
+      const label = truncateToWidth(singleLine(this.opts.title(theme)), labelMax);
+      const fill = Math.max(
+        0,
+        innerWidth - visibleWidth(left) - visibleWidth(label) - visibleWidth(right),
+      );
+      rows.push(border(`${g.tl}${left}`) + label + border(`${right}${"─".repeat(fill)}${g.tr}`));
+    }
+    if (this.opts.subtitle !== undefined) {
+      const subtitle = singleLine(this.opts.subtitle(theme));
+      if (width === 1) {
+        rows.push(" ");
+      } else if (!withBottom) {
+        rows.push(padLineToWidth(" " + truncateToWidth(subtitle, Math.max(0, width - 2)), width));
+      } else {
+        const innerWidth = width - 2;
+        const padding = innerWidth >= 2 ? 1 : 0;
+        const contentWidth = Math.max(0, innerWidth - padding * 2);
+        const content = truncateToWidth(subtitle, contentWidth);
+        const padded = " ".repeat(padding) + padLineToWidth(content, contentWidth) + " ".repeat(padding);
+        rows.push(border(g.v) + padded + border(g.v));
+      }
+    }
+    if (withBottom) {
+      rows.push(border(width === 1 ? g.bl : `${g.bl}${"─".repeat(Math.max(0, width - 2))}${g.br}`));
+    }
+    return rows;
+  }
+}
+
 /** Pad a line with spaces to exactly `width` (ANSI-aware). Unpainted cells in
  *  overlays let the background bleed through — every overlay line must use
  *  this (or equivalent). */

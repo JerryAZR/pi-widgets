@@ -181,10 +181,15 @@ renderResult: (result, options, theme, context) => {
 
 ### SessionViewer — interact with a live session
 
-`SessionViewer` is an opaque, **full-viewport borderless** overlay (no box
-frame) with a one-space-padded header, dynamic status/metadata, scrollable
-transcript, optional composer (`onSend`/`onSteer`), async error line, and
-keyboard footer. The transcript is component-rendered with pi-tui primitives
+`SessionViewer` is an opaque, **full-viewport** overlay: the header banner is a
+rounded `border`-framed box (title/status on its top border, subtitle inside)
+while the transcript entries stay unboxed pi-style cards, so chrome never
+reads as a message. `title` (string), `subtitle` (getter), and `status`
+(getter) are supplied via `SessionViewerOptions`; subtitle/status are
+re-evaluated every render. Title, status, and subtitle are single-line: newlines
+collapse to spaces, and `subtitle` renders as at most one row inside the header
+box (multi-line subtitles are not supported). The viewer also has a scrollable transcript,
+optional composer (`onSend`/`onSteer`), async error line, and keyboard footer. The transcript is component-rendered with pi-tui primitives
 through the injected Theme: user messages use Markdown with `userMessageBg`/
 `userMessageText`, assistant text/thinking/images use styled blocks, tool
 calls pair with `toolResult` messages by `toolCallId` into pending/success/
@@ -316,7 +321,7 @@ await ctx.ui.custom<undefined>(
 `markdownThemeFromTheme(theme)` maps pi's standard markdown color tokens onto
 pi-tui's `MarkdownTheme` without touching pi's module-global theme singletons.
 
-### BoxFrame / AnsiLines — chrome and the ANSI bridge
+### BoxFrame / HeaderBox / AnsiLines — chrome and the ANSI bridge
 
 pi-tui has no full-box component (`Box` is padding + optional background,
 `DynamicBorder` is a horizontal rule), and overlays composite component lines
@@ -324,7 +329,14 @@ over the layout without painting behind them — so unboxed overlay content
 visually merges with the transcript. `BoxFrame` wraps any component in
 `┌─┐│└┘` (or rounded `╭╮╰╯`) with inner padding; every line is padded to full
 width and truncated ANSI-safely, so the box is opaque. `DialogFrame`
-composes it for dialog chrome.
+composes it for dialog chrome. `HeaderBox` is the compact titled-banner variant
+(title/status embedded in the top border, an optional **single-row** subtitle
+inside, optional bottom border, sharp or rounded corners). **Single-line
+limitation:** title and subtitle always collapse to one line (CR/LF runs become
+spaces), so a multi-line subtitle cannot add rows; use `BoxFrame` with a
+multi-line content component when you need more than one detail row. Truncation
+is ANSI-aware, and `bottomBorder: false` renders a subtitle as a plain
+full-width row. `SessionViewer` composes `HeaderBox` with rounded corners.
 
 `AnsiLines` bridges external ANSI producers into the pi-tui line contract:
 chalk, boxen, cli-table3, figlet, or captured subprocess output (`bat`, `glow`,

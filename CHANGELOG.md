@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1
+
+- Replaced the `SessionViewer` header's plain title row with a rounded
+  `border`-framed banner box (title/status on the top edge, subtitle inside),
+  visually distinct from the unboxed transcript cards.
+- Extracted the banner drawing as exported `HeaderBox`: title/status embedded
+  in the top border, optional subtitle row and bottom border, sharp/rounded
+  corners, ANSI-aware truncation, and single-line normalization of title and
+  subtitle. Title and subtitle are documented as single-line/one-row only
+  (newlines collapse to spaces; multi-line subtitles require `BoxFrame` with
+  multi-line content). `SessionViewer` composes it with rounded corners.
+- Tightened short-viewport layout: queued sections show the first item when
+  only one content row fits, and tiny viewport fallbacks fill the exact
+  terminal height with the compact rounded header top border.
+
 ## 0.2.0
 
 - Demo no longer owns footer navigation: removed the below-editor fleet widget

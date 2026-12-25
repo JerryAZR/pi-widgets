@@ -36,7 +36,7 @@ import {
   type LayoutFrame,
 } from "@earendil-works/pi-tui/dist/layout.js";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { padLineToWidth } from "./box-frame.js";
+import { HeaderBox, padLineToWidth } from "./box-frame.js";
 import { markdownThemeFromTheme } from "./markdown.js";
 import {
   sanitizeMarkdownText,
@@ -136,7 +136,9 @@ export interface SessionViewerOptions {
   tui?: TUI;
   /** Close only this viewer. Never implicitly stops or disposes the source. */
   done: () => void;
-  /** Secondary metadata such as task and cwd. Re-evaluated every render. */
+  /** Secondary metadata such as task and cwd. Re-evaluated every render;
+   *  sanitized to a single line and rendered as at most one row inside the
+   *  header box (multi-line subtitles are not supported). */
   subtitle?: () => string;
   /** Dynamic activity shown beside the title. Re-evaluated every render. */
   status?: () => string;
@@ -297,7 +299,7 @@ export class SessionViewer implements Component {
     if (height === 2) {
       this.layoutFrame = undefined;
       return [
-        this.fitLine(this.titleLine(width), width),
+        this.fitLine(this.compactHeaderLine(width), width),
         this.fitLine(this.hints(width), width),
       ];
     }
@@ -325,9 +327,9 @@ export class SessionViewer implements Component {
   private viewportHeight(): number {
     const rows = this.opts.tui?.terminal?.rows;
     if (rows !== undefined && Number.isFinite(rows) && rows > 0) return Math.floor(rows);
-    // Headless compatibility: transcript rows + the borderless chrome rows.
-    // The composer is a multiline Editor: top border + one text line + bottom
-    // border minimum (3 rows).
+    // Headless compatibility: transcript rows + overlay chrome rows (header
+    // box top/bottom, hints, feedback) + composer minimum (top border + one
+    // text line + bottom border = 3 rows) + optional subtitle/queue rows.
     const queueRows = this.layoutQueued(
       this.readQueuedMessages(),
       this.input !== undefined,
@@ -337,7 +339,7 @@ export class SessionViewer implements Component {
     return (this.opts.maxBodyLines ?? DEFAULT_BODY_LINES) + chrome;
   }
 
-  /** Build exactly terminal.rows borderless viewport rows. */
+  /** Build exactly terminal.rows viewport rows. */
   private renderViewport(width: number, height: number): string[] {
     const input = this.input;
     const hasComposer = input !== undefined;
@@ -348,7 +350,7 @@ export class SessionViewer implements Component {
       ? (queueKinds.has("followUp") ? "follow-up" : "steering")
       : "queued";
     const queueTitle = `${queueLabel} (${queued.length})`;
-    const baseRequired = 1 + 1 + (hasComposer ? editorMinRows : 0); // title, hints, editor min
+    const baseRequired = 2 + 1 + (hasComposer ? editorMinRows : 0); // header box (top+bottom), hints, editor min
     const queueLayout = this.layoutQueued(
       queued,
       hasComposer,
@@ -363,9 +365,10 @@ export class SessionViewer implements Component {
     if (height < required) {
       this.layoutFrame = undefined;
       if (height === 1) return [this.fitLine(this.hints(width), width)];
-      return [this.titleLine(width), this.hints(width)]
-        .slice(0, height)
-        .map((line) => this.fitLine(line, width));
+      const lines = [this.fitLine(this.compactHeaderLine(width), width)];
+      while (lines.length < height - 1) lines.push(this.fitLine("", width));
+      lines.push(this.fitLine(this.hints(width), width));
+      return lines;
     }
 
     let fixed = required;
@@ -373,22 +376,24 @@ export class SessionViewer implements Component {
     if (withFeedback) fixed++;
     const withSubtitle = this.opts.subtitle !== undefined && height > fixed;
     if (withSubtitle) fixed++;
-    const withSpacer = height > fixed;
-    if (withSpacer) fixed++;
     this.lastBodyHeight = Math.max(1, height - fixed);
 
     const line = (render: (lineWidth: number) => string): Component => ({
       render: (lineWidth: number) => [render(lineWidth)],
       invalidate: () => {},
     });
-    const title = line((lineWidth) => this.titleLine(lineWidth));
-    const subtitle = line((lineWidth) =>
-      this.prefixOne(
-        this.opts.theme.fg("muted", sanitizeSingleLine(this.opts.subtitle?.() ?? "")),
-        lineWidth,
-      ),
-    );
-    const spacer = line(() => "");
+    const header = new HeaderBox({
+      theme: this.opts.theme,
+      title: (theme) => this.titleContent(theme),
+      ...(withSubtitle
+        ? {
+            subtitle: (theme: Theme) =>
+              theme.fg("muted", sanitizeSingleLine(this.opts.subtitle?.() ?? "")),
+          }
+        : {}),
+      rounded: true,
+    });
+    const headerRows = 2 + (withSubtitle ? 1 : 0);
     const queuedLines = (lineWidth: number): string[] => {
       if (queueRows === 0) return [];
       const lines = [this.sectionRule(queueTitle, lineWidth)];
@@ -420,18 +425,15 @@ export class SessionViewer implements Component {
       shrink: 0,
     });
     const entries: ConstructorParameters<typeof VStack>[0] = [
-      fixedEntry(title),
+      { component: header, basis: headerRows, grow: 0, shrink: 0 },
     ];
-    if (withSubtitle) entries.push(fixedEntry(subtitle));
-    if (withSpacer) entries.push(fixedEntry(spacer));
     entries.push({ component: this.scrollView, basis: 0, grow: 1, shrink: 1, minSize: 0 });
     if (queueRows > 0) {
       entries.push({ component: queue, basis: queueRows, grow: 0, shrink: 0 });
     }
     if (input !== undefined) {
-      const fixedWithoutEditor = 2 + queueRows
+      const fixedWithoutEditor = 3 + queueRows
         + (withSubtitle ? 1 : 0)
-        + (withSpacer ? 1 : 0)
         + (withFeedback ? 1 : 0);
       const editorMaxRows = Math.max(editorMinRows, height - fixedWithoutEditor - 1);
       entries.push({
@@ -479,15 +481,21 @@ export class SessionViewer implements Component {
     const contentBudget = Math.max(0, maxRows - 1 - (bottomRule ? 1 : 0));
     const maxVisible = Math.min(queued.length, MAX_VISIBLE_QUEUED);
     let visibleCount = maxVisible;
-    while (visibleCount > 0 && visibleCount + (queued.length - visibleCount > 0 ? 1 : 0) > contentBudget) {
-      visibleCount--;
+    let showOverflow = false;
+    if (contentBudget === 1) {
+      // One content row: prefer showing the first queued item over only an overflow marker.
+      visibleCount = Math.min(1, queued.length);
+    } else {
+      while (visibleCount > 0 && visibleCount + (queued.length - visibleCount > 0 ? 1 : 0) > contentBudget) {
+        visibleCount--;
+      }
+      let hidden = queued.length - visibleCount;
+      showOverflow = hidden > 0 && contentBudget >= 1;
+      if (visibleCount + (showOverflow ? 1 : 0) > contentBudget) {
+        visibleCount = Math.max(0, contentBudget - (showOverflow ? 1 : 0));
+      }
     }
-    let hidden = queued.length - visibleCount;
-    const showOverflow = hidden > 0 && contentBudget >= 1;
-    if (visibleCount + (showOverflow ? 1 : 0) > contentBudget) {
-      visibleCount = Math.max(0, contentBudget - (showOverflow ? 1 : 0));
-      hidden = queued.length - visibleCount;
-    }
+    const hidden = queued.length - visibleCount;
     return {
       visible: queued.slice(0, visibleCount),
       hidden,
@@ -513,20 +521,30 @@ export class SessionViewer implements Component {
     return padLineToWidth(truncateToWidth(line, width), width);
   }
 
-  /** One-space left padding shared by header/subtitle/feedback/hints. */
+  /** One-space left padding shared by fallback header/feedback/hints. */
   private prefixOne(line: string, width: number): string {
     if (width <= 0) return "";
     if (width === 1) return " ";
     return " " + truncateToWidth(line, width - 1);
   }
 
-  private titleLine(width: number): string {
-    const theme = this.opts.theme;
+  private titleContent(theme: Theme = this.opts.theme): string {
     let title = theme.fg("accent", theme.bold(sanitizeSingleLine(this.opts.title)));
     const rawStatus = this.opts.status?.();
     const status = rawStatus === undefined ? "" : sanitizeSingleLine(rawStatus).trim();
     if (status) title += theme.fg("muted", ` — ${status}`);
-    return this.prefixOne(title, width);
+    return title;
+  }
+
+  /** Compact rounded top-border row used when the full header box cannot fit. */
+  private compactHeaderLine(width: number): string {
+    const header = new HeaderBox({
+      theme: this.opts.theme,
+      title: (theme) => this.titleContent(theme),
+      bottomBorder: false,
+      rounded: true,
+    });
+    return header.render(width)[0] ?? this.prefixOne(this.titleContent(), width);
   }
 
   private feedbackLine(width: number): string {
@@ -640,7 +658,7 @@ export class SessionViewer implements Component {
   }
 
   /** Route wheel input with the same public layout hit-testing used by pi-tui.
-   * The borderless full-viewport layout origin is terminal (0, 0).
+   * The full-viewport layout origin is terminal (0, 0).
    */
   private handleWheel(data: string): boolean {
     const event = this.parseWheel(data);
