@@ -37,16 +37,27 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   // module IDs; source must not deep-import package subpaths like pi-tui/dist/layout.js.
   {
     const fs = require("node:fs");
-    const srcDir = path.join(__dirname, "..", "src");
-    for (const name of fs.readdirSync(srcDir)) {
-      if (!name.endsWith(".ts")) continue;
-      const source = fs.readFileSync(path.join(srcDir, name), "utf8");
-      if (/from\s+["']@earendil-works\/[^"']+\/[^"']+["']/.test(source)) {
-        console.error(`FAIL src/${name} deep-imports a pi virtual package subpath`);
+    const root = path.join(__dirname, "..");
+    const files = [];
+    for (const dir of ["src", "examples"]) {
+      const walk = (relative) => {
+        for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
+          const child = path.join(relative, entry.name);
+          if (entry.isDirectory()) walk(child);
+          else if (entry.name.endsWith(".ts")) files.push(child);
+        }
+      };
+      walk(dir);
+    }
+    const deepImport = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']@earendil-works\/[^"']+\/[^"']+["']/;
+    for (const file of files) {
+      const source = fs.readFileSync(path.join(root, file), "utf8");
+      if (deepImport.test(source)) {
+        console.error(`FAIL ${file} deep-imports a pi virtual package subpath`);
         process.exit(1);
       }
     }
-    console.log("ok src avoids pi virtual-package deep imports");
+    console.log("ok source avoids pi virtual-package deep imports");
   }
 
   const pac = await jiti.import("@earendil-works/pi-coding-agent");
@@ -1472,6 +1483,84 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     console.log("ok SessionViewer polished transcript pairing/theme/stream cache");
   }
 
+  // --- SessionViewer clipped multiline editor ---
+  {
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const clipViewer = new SessionViewer({
+      title: "clip",
+      source: { messages: [], subscribe: () => () => {} },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 10 }, requestRender() {} },
+      done() {},
+      onSend() {},
+    });
+    clipViewer.focused = true;
+    for (let i = 1; i <= 8; i++) {
+      if (i > 1) clipViewer.handleInput("\n");
+      clipViewer.handleInput(`draft line ${i}`);
+    }
+    const clipLines = clipViewer.render(50);
+    const clipText = clipLines.join("\n");
+    if (clipLines.length !== 10 || clipLines.some((line) => visibleWidth(line) !== 50) ||
+        !clipText.includes("draft line 8") || clipText.includes("draft line 1")) {
+      console.error("FAIL clipped editor should keep the cursor line visible:", JSON.stringify(clipLines));
+      process.exit(1);
+    }
+    clipViewer.dispose();
+    console.log("ok SessionViewer clipped multiline editor keeps cursor visible");
+  }
+
+  // --- SessionViewer scrollbar cell isolation ---
+  {
+    const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
+    const unclosedTheme = {
+      heading: (t) => `\x1b[1m${t}`,
+      link: (t) => `\x1b[4m${t}`,
+      linkUrl: (t) => `\x1b[2m${t}`,
+      code: (t) => `\x1b[36m${t}`,
+      codeBlock: (t) => `\x1b[36m${t}`,
+      codeBlockBorder: (t) => `\x1b[90m${t}`,
+      quote: (t) => `\x1b[3m${t}`,
+      quoteBorder: (t) => `\x1b[90m${t}`,
+      hr: (t) => `\x1b[90m${t}`,
+      listBullet: (t) => `\x1b[33m${t}`,
+      bold: (t) => `\x1b[1m${t}`,
+      italic: (t) => `\x1b[3m${t}`,
+      strikethrough: (t) => `\x1b[9m${t}`,
+      underline: (t) => `\x1b[4m${t}`,
+    };
+    const isolationViewer = new SessionViewer({
+      title: "iso",
+      source: {
+        messages: [
+          { role: "assistant", content: [{ type: "text", text: "**bold** tail 界界界" }] },
+        ],
+        subscribe: () => () => {},
+      },
+      theme,
+      keybindings: kb,
+      tui: { terminal: { rows: 14 }, requestRender() {} },
+      done() {},
+      markdownTheme: unclosedTheme,
+    });
+    const isolationLines = isolationViewer.render(40);
+    if (isolationLines.some((line) => visibleWidth(line) !== 40) ||
+        !isolationLines.some((line) => line.includes("bold tail"))) {
+      console.error("FAIL scrollbar isolation render dimensions/content", JSON.stringify(isolationLines));
+      process.exit(1);
+    }
+    for (const line of isolationLines) {
+      const plain = line.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\]8;;\x07/g, "");
+      if (/[│┃]$/.test(plain) && !/\x1b\[0m\x1b\]8;;\x07[│┃]$/.test(line)) {
+        console.error("FAIL scrollbar glyph must isolate itself from content styles/links", JSON.stringify(line));
+        process.exit(1);
+      }
+    }
+    isolationViewer.dispose();
+    console.log("ok SessionViewer scrollbar cell isolation");
+  }
+
   // --- SessionViewer ScrollView mouse + scrollbar behavior ---
   {
     const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
@@ -1499,22 +1588,22 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     });
     wheelViewer.focused = true;
     const scroll = wheelViewer.scrollView;
+    const stripAnsi = (line) => line.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\]8;;\x07/g, "");
+    // Header box rows=2 (no subtitle); transcript viewport follows it.
+    const transcriptCells = (lines, rowsIndex, count) => lines
+      .slice(rowsIndex, rowsIndex + count)
+      .map((line) => stripAnsi(line).slice(-1));
     let frameLines = wheelViewer.render(60);
-    if (wheelViewer.scrollRect === undefined) {
-      console.error("FAIL viewer should expose scroll layout");
-      process.exit(1);
-    }
-    const scrollBox = { rect: { y: wheelViewer.scrollRect.top } };
-    let geometry = wheelViewer.scrollbarGeometry;
     if (!scroll.isFollowingEnd || scroll.scrollTop !== 51 || scroll.viewportHeight !== 9) {
       console.error("FAIL initial ScrollView follow-end/layout", scroll.scrollTop, scroll.viewportHeight);
       process.exit(1);
     }
-    if (!scroll.isScrollbarVisible || !geometry || geometry.trackHeight !== 9 ||
-        geometry.column !== 59 || geometry.trackTop !== scrollBox.rect.y ||
-        geometry.thumbHeight >= geometry.trackHeight ||
-        geometry.thumbTop + geometry.thumbHeight !== geometry.trackTop + geometry.trackHeight) {
-      console.error("FAIL scrollbar should show a real thumb at the right edge of the transcript", geometry, scrollBox);
+    const initialCells = transcriptCells(frameLines, 2, 9);
+    if (frameLines.length !== 16 || frameLines.some((line) => visibleWidth(line) !== 60) ||
+        !scroll.isScrollbarVisible ||
+        !initialCells.slice(0, 7).every((cell) => cell === "│") ||
+        !initialCells.slice(7).every((cell) => cell === "┃")) {
+      console.error("FAIL scrollbar should show a real thumb in the last column of transcript rows", initialCells, frameLines.length);
       process.exit(1);
     }
     if (!frameLines.join("\n").includes("row 29") || !frameLines.some((line) => line.includes("\x1b[42m"))) {
@@ -1542,9 +1631,11 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       wheelViewer.handleInput("\x1b[5~");
       wheelViewer.render(60);
     }
-    geometry = wheelViewer.scrollbarGeometry;
-    if (scroll.scrollTop !== 0 || geometry.thumbTop !== geometry.trackTop) {
-      console.error("FAIL PageUp should move scrollbar thumb to start", geometry);
+    const topCells = transcriptCells(wheelViewer.render(60), 2, 9);
+    if (scroll.scrollTop !== 0 ||
+        !topCells.slice(0, 2).every((cell) => cell === "┃") ||
+        !topCells.slice(2).every((cell) => cell === "│")) {
+      console.error("FAIL PageUp should move scrollbar thumb to start", topCells);
       process.exit(1);
     }
     wheelMessages.push({ role: "assistant", content: [{ type: "text", text: "row 30" }] });
@@ -1580,11 +1671,12 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     // Height and width resize reallocate the public layout and retain opacity.
     wheelTerminal.rows = 12;
     const resized = wheelViewer.render(40);
-    geometry = wheelViewer.scrollbarGeometry;
+    const resizedCells = transcriptCells(resized, 2, 5);
     if (resized.length !== 12 || resized.some((line) => visibleWidth(line) !== 40) ||
-        scroll.viewportHeight !== 5 || geometry.trackHeight !== 5 ||
-        geometry.column !== 39 || !scroll.isFollowingEnd) {
-      console.error("FAIL ScrollView resize/opacity", resized.length, scroll.viewportHeight, geometry);
+        scroll.viewportHeight !== 5 || !scroll.isFollowingEnd ||
+        !resizedCells.every((cell) => cell === "│" || cell === "┃") ||
+        resizedCells[0] !== "│" || resizedCells.at(-1) !== "┃") {
+      console.error("FAIL ScrollView resize/opacity", resized.length, scroll.viewportHeight, resizedCells);
       process.exit(1);
     }
     wheelTerminal.rows = 6;
@@ -1608,8 +1700,8 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       process.exit(1);
     }
     wheelTerminal.rows = 1;
-    if (wheelViewer.render(8).length !== 1 || wheelViewer.scrollRect !== undefined || wheelViewer.scrollbarGeometry !== undefined) {
-      console.error("FAIL tiny terminal must clear stale mouse layout");
+    if (wheelViewer.render(8).length !== 1 || visibleWidth(wheelViewer.render(8)[0]) !== 8) {
+      console.error("FAIL tiny terminal render dimensions");
       process.exit(1);
     }
     wheelViewer.dispose();

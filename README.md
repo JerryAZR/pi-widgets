@@ -349,15 +349,17 @@ and none of it is interactive.
 pi bundles its core packages, so this library declares them as `peerDependencies`
 and never bundles them. Local development pins them in `devDependencies`.
 
-This release targets pi **1.10+** (peer range `^1.10.0`, tested on 1.10 and
-validated against 1.11's public API surface) and requires Node `>=22.19.0`,
-matching pi's own runtime requirements. It relies on 1.x APIs that do not
-exist in older releases (0.84 is not compatible). `SessionViewer` imports only
-public pi-tui entry points (`ScrollView`, `Editor`, `CURSOR_MARKER`, width
-utilities), so it works with pi's extension-loader aliases without requiring
-pi-tui to be installed under the extension npm directory. Bumping the dev pins
-is the signal for when new pi APIs become usable here; document any minimum pi
-version per widget if you rely on recent APIs.
+This release supports pi **1.10+** (peer range `^1.10.0`) and requires Node
+`>=22.19.0`, matching pi's own runtime requirements. Local development and CI
+pin the latest pi minor (`devDependencies` `~1.11.0` at this release) so
+compatibility with current pi is verified continuously. It relies on 1.x APIs
+that do not exist in older releases (0.84 is not compatible). `SessionViewer`
+imports only public pi-tui entry points (`ScrollView`, `Editor`,
+`CURSOR_MARKER`, width utilities), so it works with pi's extension-loader
+aliases without requiring pi-tui to be installed under the extension npm
+directory. Bumping the dev pins is the signal for when new pi APIs become
+usable here; document any minimum pi version per widget if you rely on recent
+APIs.
 
 Releases are published from `v*` tags by `.github/workflows/publish.yml` using
 npm trusted publishing (OIDC) with provenance. Configure the trusted publisher

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3
+
+- Isolated scrollbar glyph cells from content ANSI/OSC 8 styles before
+  painting, so custom markdown themes or unclosed terminal styles cannot bleed
+  into the track/thumb column.
+- Removed unused wheel scroll-region tracking state and coordinates; the single
+  transcript viewport now scrolls directly on wheel events. Cleared stale
+  scrollbar layout state for non-positive render widths.
+- Tightened tests: rendered scrollbar thumb/track column assertions, ANSI/wide
+  character boundary coverage, clipped multiline editor cursor visibility, and
+  a recursive source/example guard against static, dynamic, and `require` deep
+  imports of pi virtual-package subpaths.
+- Updated development pins to the latest pi release line (`~1.11.0`) so CI
+  verifies current pi; peer range remains `^1.10.0`.
+
 ## 0.2.2
 
 - Fixed extension-loader compatibility: removed the deep import of
@@ -7,8 +22,8 @@
   only bare `@earendil-works/*` module IDs, so that subpath failed when
   `pi-widgets` was installed as a normal dependency under the extension
   manager. `SessionViewer` now performs its own focused full-viewport row
-  allocation and scrollbar painting using public pi-tui APIs and local
-  scroll-region tracking for wheel routing.
+  allocation and scrollbar painting using public pi-tui APIs and direct wheel
+  scrolling for the transcript viewport.
 - Widened the `pi-coding-agent` / `pi-tui` peer range from `~1.10.0` to
   `^1.10.0` (now that no internal pi-tui modules are imported; validated
   against pi 1.11's public API surface).

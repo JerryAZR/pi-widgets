@@ -86,6 +86,8 @@ interface ScrollbarGeometry {
   maxScrollTop: number;
 }
 
+const SCROLLBAR_CELL_RESET = "\x1b[0m\x1b]8;;\x07";
+
 function previewSanitizedValue(value: string, maxChars: number): string {
   const budget = Math.max(1, maxChars);
   // Bound the raw window before sanitizing so huge tool arguments (e.g. file
@@ -169,7 +171,6 @@ export class SessionViewer implements Component {
   private readonly opts: SessionViewerOptions;
   private readonly transcript: Component;
   private readonly scrollView: ScrollView;
-  private scrollRect: { top: number; height: number; width: number } | undefined;
   private scrollbarGeometry: ScrollbarGeometry | undefined;
   private readonly input: Editor | undefined;
   private mdTheme: MarkdownTheme;
@@ -295,7 +296,10 @@ export class SessionViewer implements Component {
   }
 
   render(width: number): string[] {
-    if (width <= 0) return [];
+    if (width <= 0) {
+      this.clearScrollLayout();
+      return [];
+    }
     const height = this.viewportHeight();
     if (height === 1) {
       this.clearScrollLayout();
@@ -444,7 +448,6 @@ export class SessionViewer implements Component {
     this.scrollView.updateLayout(contentLines.length, bodyHeight, () => this.opts.tui?.requestRender());
     if (bodyHeight > 0) this.lastBodyHeight = bodyHeight;
     const scrollTop = this.scrollView.scrollTop;
-    this.scrollRect = { top: bodyStart, height: bodyHeight, width };
     this.scrollbarGeometry = this.computeScrollbarGeometry(
       contentLines.length,
       bodyHeight,
@@ -465,7 +468,6 @@ export class SessionViewer implements Component {
   }
 
   private clearScrollLayout(): void {
-    this.scrollRect = undefined;
     this.scrollbarGeometry = undefined;
   }
 
@@ -507,7 +509,8 @@ export class SessionViewer implements Component {
     const glyph = isThumb
       ? this.scrollView.scrollbarThumbStyle(this.scrollView.isScrollbarActive ? "█" : "┃")
       : this.scrollView.scrollbarTrackStyle("│");
-    return width === 1 ? glyph : `${fitted}${glyph}`;
+    const cell = `${SCROLLBAR_CELL_RESET}${glyph}`;
+    return width === 1 ? cell : `${fitted}${cell}`;
   }
 
   private readQueuedMessages(): QueuedViewerMessage[] {
@@ -712,40 +715,30 @@ export class SessionViewer implements Component {
     if (this.scrollView.viewportHeight > 0) this.scrollView.scrollToStart();
   }
 
-  /** Route wheel events to the transcript viewport when one is currently laid out. */
+  /** Wheel events scroll the transcript viewport whenever one is visible. */
   private handleWheel(data: string): boolean {
-    const event = this.parseWheel(data);
-    if (event === undefined) return false;
-    if (this.scrollRect !== undefined && this.scrollView.viewportHeight > 0) {
-      this.scrollView.scrollBy(event.direction);
-    }
+    const direction = this.parseWheelDirection(data);
+    if (direction === undefined) return false;
+    if (this.scrollView.viewportHeight > 0) this.scrollView.scrollBy(direction);
     this.opts.tui?.requestRender();
     return true;
   }
 
-  private parseWheel(data: string): { direction: number; x: number; y: number } | undefined {
+  private parseWheelDirection(data: string): number | undefined {
     const sgr = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data);
     if (sgr !== null) {
       const button = Number.parseInt(sgr[1]!, 10);
       if ((button & 64) === 0) return undefined;
       const direction = button & 3;
       if (direction !== 0 && direction !== 1) return undefined;
-      return {
-        direction: direction === 0 ? -1 : 1,
-        x: Number.parseInt(sgr[2]!, 10) - 1,
-        y: Number.parseInt(sgr[3]!, 10) - 1,
-      };
+      return direction === 0 ? -1 : 1;
     }
     if (data.length === 6 && data.startsWith("\x1b[M")) {
       const button = data.charCodeAt(3) - 32;
       if ((button & 64) === 0) return undefined;
       const direction = button & 3;
       if (direction !== 0 && direction !== 1) return undefined;
-      return {
-        direction: direction === 0 ? -1 : 1,
-        x: data.charCodeAt(4) - 33,
-        y: data.charCodeAt(5) - 33,
-      };
+      return direction === 0 ? -1 : 1;
     }
     return undefined;
   }
