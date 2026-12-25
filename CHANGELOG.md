@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2
+
+- Fixed extension-loader compatibility: removed the deep import of
+  `@earendil-works/pi-tui/dist/layout.js`. Pi's extension loader virtualizes
+  only bare `@earendil-works/*` module IDs, so that subpath failed when
+  `pi-widgets` was installed as a normal dependency under the extension
+  manager. `SessionViewer` now performs its own focused full-viewport row
+  allocation and scrollbar painting using public pi-tui APIs and local
+  scroll-region tracking for wheel routing.
+- Widened the `pi-coding-agent` / `pi-tui` peer range from `~1.10.0` to
+  `^1.10.0` (now that no internal pi-tui modules are imported; validated
+  against pi 1.11's public API surface).
+- Smoke tests now guard against deep imports of pi virtual-package subpaths.
+
 ## 0.2.1
 
 - Replaced the `SessionViewer` header's plain title row with a rounded

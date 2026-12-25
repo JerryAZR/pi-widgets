@@ -1,6 +1,6 @@
 {
   "name": "pi-widgets",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Reusable TUI widgets for pi extensions, built on @earendil-works/pi-tui",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,8 +43,8 @@
     "node": ">=22.19.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "~1.10.0",
-    "@earendil-works/pi-tui": "~1.10.0"
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "~1.10.0",

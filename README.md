@@ -210,22 +210,21 @@ tool-result record identity/error state; the streaming tail (and assistant
 messages paired with a live tail result) always refreshes, and scrolling
 follows the tail until you scroll up (End returns to the tail).
 
-Scrolling uses pi-tui's public `ScrollView` + `VStack` components, plus
-pi-tui's internal `dist/layout.js` helpers (`renderLayoutFrame`,
-`getScrollViewsAt`) for height allocation and origin-(0,0) wheel hit-testing;
-those helpers are not exported from pi-tui's package index and are verified
-against `1.10.x`. SGR/X10 wheel hit-testing and an always-visible
-`scrollbarThumb`-styled scrollbar are supported; the scrollbar sits in the
-terminal's rightmost column over the transcript viewport only. "Always" keeps transcript width stable and avoids
-width-cache invalidation as overflow changes. `renderLayoutFrame` is required:
-calling `ScrollView.render(width)` directly would produce an unbounded document.
-Mouse-wheel delivery depends on the host: pi-tui's fullscreen renderer captures
-mouse input, while regular `TuiMainScreen` leaves mouse reporting to the
-terminal and does not provide viewport mouse routing. Scrollbar dragging and
-text selection are not implemented by this overlay. Ordinary text cells are
-fully opaque; pi-tui's compositor deliberately preserves underlying Kitty /
-iTerm2 image rows, so terminal images are a host-level exception to overlay
-occlusion.
+Scrolling uses pi-tui's public `ScrollView` component plus a small local
+full-viewport row allocator inside `SessionViewer` (header / transcript /
+queue / composer / feedback / hints). No pi-tui internal modules are imported,
+so the library works when loaded through pi's extension loader, which
+virtualizes only bare `@earendil-works/*` package IDs. SGR/X10 wheel handling
+and an always-visible `scrollbarThumb`-styled scrollbar are supported; the
+scrollbar sits in the terminal's rightmost column over the transcript viewport
+only. "Always" keeps transcript width stable and avoids width-cache
+invalidation as overflow changes. Mouse-wheel delivery depends on the host:
+pi-tui's fullscreen renderer captures mouse input, while regular
+`TuiMainScreen` leaves mouse reporting to the terminal and does not provide
+viewport mouse routing. Scrollbar dragging and text selection are not
+implemented by this overlay. Ordinary text cells are fully opaque; pi-tui's
+compositor deliberately preserves underlying Kitty / iTerm2 image rows, so
+terminal images are a host-level exception to overlay occlusion.
 
 Controls:
 
@@ -350,14 +349,15 @@ and none of it is interactive.
 pi bundles its core packages, so this library declares them as `peerDependencies`
 and never bundles them. Local development pins them in `devDependencies`.
 
-This release targets pi **1.10.x** (peer range `~1.10.0`) and requires Node
-`>=22.19.0`, matching pi's own runtime requirements. It relies on 1.x APIs that
-do not exist in older releases (0.84 is not compatible). The peer range is
-tightened to `~1.10.0` for this release because `SessionViewer` deep-imports
-pi-tui's internal `dist/layout.js`; validate the smoke suite before widening it
-for new pi-tui minors. Bumping the dev pins is the signal for when new pi APIs
-become usable here; document any minimum pi version per widget if you rely on
-recent APIs.
+This release targets pi **1.10+** (peer range `^1.10.0`, tested on 1.10 and
+validated against 1.11's public API surface) and requires Node `>=22.19.0`,
+matching pi's own runtime requirements. It relies on 1.x APIs that do not
+exist in older releases (0.84 is not compatible). `SessionViewer` imports only
+public pi-tui entry points (`ScrollView`, `Editor`, `CURSOR_MARKER`, width
+utilities), so it works with pi's extension-loader aliases without requiring
+pi-tui to be installed under the extension npm directory. Bumping the dev pins
+is the signal for when new pi APIs become usable here; document any minimum pi
+version per widget if you rely on recent APIs.
 
 Releases are published from `v*` tags by `.github/workflows/publish.yml` using
 npm trusted publishing (OIDC) with provenance. Configure the trusted publisher

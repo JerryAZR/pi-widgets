@@ -33,6 +33,22 @@ const { createJiti } = findJiti();
 const jiti = createJiti(path.join(__dirname, "..", "package.json"));
 
 (async () => {
+  // Extension-loader compatibility: pi virtualizes only bare @earendil-works/*
+  // module IDs; source must not deep-import package subpaths like pi-tui/dist/layout.js.
+  {
+    const fs = require("node:fs");
+    const srcDir = path.join(__dirname, "..", "src");
+    for (const name of fs.readdirSync(srcDir)) {
+      if (!name.endsWith(".ts")) continue;
+      const source = fs.readFileSync(path.join(srcDir, name), "utf8");
+      if (/from\s+["']@earendil-works\/[^"']+\/[^"']+["']/.test(source)) {
+        console.error(`FAIL src/${name} deep-imports a pi virtual package subpath`);
+        process.exit(1);
+      }
+    }
+    console.log("ok src avoids pi virtual-package deep imports");
+  }
+
   const pac = await jiti.import("@earendil-works/pi-coding-agent");
   pac.initTheme("dark"); // keyHint() needs the host-initialized global theme
   const { SelectDialog } = await jiti.import("./src/select.ts");
@@ -1459,7 +1475,6 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
   // --- SessionViewer ScrollView mouse + scrollbar behavior ---
   {
     const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
-    const { getScrollbarGeometry, getScrollViewBox } = await jiti.import("@earendil-works/pi-tui/dist/layout.js");
     const wheelMessages = Array.from({ length: 30 }, (_, i) => ({
       role: "assistant",
       content: [{ type: "text", text: `row ${i}` }],
@@ -1485,8 +1500,12 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     wheelViewer.focused = true;
     const scroll = wheelViewer.scrollView;
     let frameLines = wheelViewer.render(60);
-    const scrollBox = getScrollViewBox(wheelViewer.layoutFrame, scroll);
-    let geometry = getScrollbarGeometry(scrollBox);
+    if (wheelViewer.scrollRect === undefined) {
+      console.error("FAIL viewer should expose scroll layout");
+      process.exit(1);
+    }
+    const scrollBox = { rect: { y: wheelViewer.scrollRect.top } };
+    let geometry = wheelViewer.scrollbarGeometry;
     if (!scroll.isFollowingEnd || scroll.scrollTop !== 51 || scroll.viewportHeight !== 9) {
       console.error("FAIL initial ScrollView follow-end/layout", scroll.scrollTop, scroll.viewportHeight);
       process.exit(1);
@@ -1523,7 +1542,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       wheelViewer.handleInput("\x1b[5~");
       wheelViewer.render(60);
     }
-    geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
+    geometry = wheelViewer.scrollbarGeometry;
     if (scroll.scrollTop !== 0 || geometry.thumbTop !== geometry.trackTop) {
       console.error("FAIL PageUp should move scrollbar thumb to start", geometry);
       process.exit(1);
@@ -1561,7 +1580,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
     // Height and width resize reallocate the public layout and retain opacity.
     wheelTerminal.rows = 12;
     const resized = wheelViewer.render(40);
-    geometry = getScrollbarGeometry(getScrollViewBox(wheelViewer.layoutFrame, scroll));
+    geometry = wheelViewer.scrollbarGeometry;
     if (resized.length !== 12 || resized.some((line) => visibleWidth(line) !== 40) ||
         scroll.viewportHeight !== 5 || geometry.trackHeight !== 5 ||
         geometry.column !== 39 || !scroll.isFollowingEnd) {
@@ -1589,7 +1608,7 @@ const jiti = createJiti(path.join(__dirname, "..", "package.json"));
       process.exit(1);
     }
     wheelTerminal.rows = 1;
-    if (wheelViewer.render(8).length !== 1 || wheelViewer.layoutFrame !== undefined) {
+    if (wheelViewer.render(8).length !== 1 || wheelViewer.scrollRect !== undefined || wheelViewer.scrollbarGeometry !== undefined) {
       console.error("FAIL tiny terminal must clear stale mouse layout");
       process.exit(1);
     }

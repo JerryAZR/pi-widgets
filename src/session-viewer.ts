@@ -17,7 +17,7 @@ import {
   ScrollView,
   Spacer,
   Text,
-  VStack,
+  CURSOR_MARKER,
   matchesKey,
   truncateToWidth,
   visibleWidth,
@@ -30,11 +30,6 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import {
-  getScrollViewsAt,
-  renderLayoutFrame,
-  type LayoutFrame,
-} from "@earendil-works/pi-tui/dist/layout.js";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { HeaderBox, padLineToWidth } from "./box-frame.js";
 import { markdownThemeFromTheme } from "./markdown.js";
@@ -80,6 +75,15 @@ interface CachedRender {
   width: number;
   deps: readonly ResultCacheDependency[];
   lines: string[];
+}
+
+interface ScrollbarGeometry {
+  column: number;
+  trackTop: number;
+  trackHeight: number;
+  thumbTop: number;
+  thumbHeight: number;
+  maxScrollTop: number;
 }
 
 function previewSanitizedValue(value: string, maxChars: number): string {
@@ -165,7 +169,8 @@ export class SessionViewer implements Component {
   private readonly opts: SessionViewerOptions;
   private readonly transcript: Component;
   private readonly scrollView: ScrollView;
-  private layoutFrame: LayoutFrame | undefined;
+  private scrollRect: { top: number; height: number; width: number } | undefined;
+  private scrollbarGeometry: ScrollbarGeometry | undefined;
   private readonly input: Editor | undefined;
   private mdTheme: MarkdownTheme;
   private readonly unsubscribe: () => void;
@@ -293,11 +298,11 @@ export class SessionViewer implements Component {
     if (width <= 0) return [];
     const height = this.viewportHeight();
     if (height === 1) {
-      this.layoutFrame = undefined;
+      this.clearScrollLayout();
       return [this.fitLine(this.hints(width), width)];
     }
     if (height === 2) {
-      this.layoutFrame = undefined;
+      this.clearScrollLayout();
       return [
         this.fitLine(this.compactHeaderLine(width), width),
         this.fitLine(this.hints(width), width),
@@ -359,11 +364,11 @@ export class SessionViewer implements Component {
     const queueRows = queueLayout.rows;
     const required = baseRequired + queueRows;
     if (height <= 0) {
-      this.layoutFrame = undefined;
+      this.clearScrollLayout();
       return [];
     }
     if (height < required) {
-      this.layoutFrame = undefined;
+      this.clearScrollLayout();
       if (height === 1) return [this.fitLine(this.hints(width), width)];
       const lines = [this.fitLine(this.compactHeaderLine(width), width)];
       while (lines.length < height - 1) lines.push(this.fitLine("", width));
@@ -378,10 +383,6 @@ export class SessionViewer implements Component {
     if (withSubtitle) fixed++;
     this.lastBodyHeight = Math.max(1, height - fixed);
 
-    const line = (render: (lineWidth: number) => string): Component => ({
-      render: (lineWidth: number) => [render(lineWidth)],
-      invalidate: () => {},
-    });
     const header = new HeaderBox({
       theme: this.opts.theme,
       title: (theme) => this.titleContent(theme),
@@ -393,7 +394,7 @@ export class SessionViewer implements Component {
         : {}),
       rounded: true,
     });
-    const headerRows = 2 + (withSubtitle ? 1 : 0);
+    const headerLines = header.render(width);
     const queuedLines = (lineWidth: number): string[] => {
       if (queueRows === 0) return [];
       const lines = [this.sectionRule(queueTitle, lineWidth)];
@@ -412,47 +413,101 @@ export class SessionViewer implements Component {
       }
       return lines;
     };
-    const queue: Component = {
-      render: (lineWidth) => queuedLines(lineWidth),
-      invalidate: () => {},
-    };
-    const feedback = line((lineWidth) => this.feedbackLine(lineWidth));
-    const hints = line((lineWidth) => this.hints(lineWidth));
-    const fixedEntry = (component: Component) => ({
-      component,
-      basis: 1 as const,
-      grow: 0,
-      shrink: 0,
-    });
-    const entries: ConstructorParameters<typeof VStack>[0] = [
-      { component: header, basis: headerRows, grow: 0, shrink: 0 },
-    ];
-    entries.push({ component: this.scrollView, basis: 0, grow: 1, shrink: 1, minSize: 0 });
-    if (queueRows > 0) {
-      entries.push({ component: queue, basis: queueRows, grow: 0, shrink: 0 });
-    }
+
+    const inputLines: string[] = [];
     if (input !== undefined) {
+      const rendered = input.render(width);
       const fixedWithoutEditor = 3 + queueRows
         + (withSubtitle ? 1 : 0)
         + (withFeedback ? 1 : 0);
       const editorMaxRows = Math.max(editorMinRows, height - fixedWithoutEditor - 1);
-      entries.push({
-        component: input,
-        grow: 0,
-        shrink: 0,
-        minSize: editorMinRows,
-        maxSize: editorMaxRows,
-      });
+      const inputRows = Math.min(Math.max(rendered.length, editorMinRows), editorMaxRows);
+      let offset = 0;
+      if (rendered.length > inputRows && inputRows > 0) {
+        const cursorLine = rendered.findIndex((line) => line.includes(CURSOR_MARKER));
+        if (cursorLine >= inputRows) offset = cursorLine - inputRows + 1;
+      }
+      for (let index = 0; index < inputRows; index++) {
+        inputLines.push(rendered[offset + index] ?? "");
+      }
     }
-    if (withFeedback) entries.push(fixedEntry(feedback));
-    entries.push(fixedEntry(hints));
 
-    const root = new VStack(entries);
-    this.layoutFrame = renderLayoutFrame(root, width, height, () => this.opts.tui?.requestRender());
-    if (this.scrollView.viewportHeight > 0) {
-      this.lastBodyHeight = this.scrollView.viewportHeight;
+    const feedbackLines = withFeedback ? [this.feedbackLine(width)] : [];
+    const hintsLine = this.hints(width);
+    const bodyStart = headerLines.length;
+    const bodyHeight = Math.max(
+      0,
+      height - headerLines.length - queueRows - inputLines.length - feedbackLines.length - 1,
+    );
+    const contentWidth = this.scrollView.getContentWidth(width);
+    const contentLines = this.transcript.render(contentWidth);
+    this.scrollView.updateLayout(contentLines.length, bodyHeight, () => this.opts.tui?.requestRender());
+    if (bodyHeight > 0) this.lastBodyHeight = bodyHeight;
+    const scrollTop = this.scrollView.scrollTop;
+    this.scrollRect = { top: bodyStart, height: bodyHeight, width };
+    this.scrollbarGeometry = this.computeScrollbarGeometry(
+      contentLines.length,
+      bodyHeight,
+      width,
+      bodyStart,
+    );
+
+    const lines: string[] = [...headerLines];
+    for (let row = 0; row < bodyHeight; row++) {
+      lines.push(this.renderScrollLine(contentLines[scrollTop + row] ?? "", width, row));
     }
-    return this.layoutFrame.lines.map((rendered) => this.fitLine(rendered, width));
+    lines.push(...queuedLines(width));
+    lines.push(...inputLines);
+    lines.push(...feedbackLines);
+    lines.push(this.fitLine(hintsLine, width));
+    while (lines.length < height) lines.push("");
+    return lines.slice(0, height).map((rendered) => this.fitLine(rendered, width));
+  }
+
+  private clearScrollLayout(): void {
+    this.scrollRect = undefined;
+    this.scrollbarGeometry = undefined;
+  }
+
+  private computeScrollbarGeometry(
+    contentHeight: number,
+    viewportHeight: number,
+    width: number,
+    trackTop: number,
+  ): ScrollbarGeometry | undefined {
+    if (viewportHeight <= 0 || width <= 0 || !this.scrollView.isScrollbarVisible) return undefined;
+    const safeContentHeight = Math.max(1, contentHeight);
+    const minThumbHeight = Math.min(2, viewportHeight);
+    const thumbHeight = Math.max(
+      minThumbHeight,
+      Math.min(viewportHeight, Math.round((viewportHeight * viewportHeight) / safeContentHeight)),
+    );
+    const maxScrollTop = Math.max(0, safeContentHeight - viewportHeight);
+    const maxThumbTop = viewportHeight - thumbHeight;
+    const thumbOffset = maxScrollTop === 0
+      ? 0
+      : Math.round((this.scrollView.scrollTop / maxScrollTop) * maxThumbTop);
+    return {
+      column: width - 1,
+      trackTop,
+      trackHeight: viewportHeight,
+      thumbTop: trackTop + thumbOffset,
+      thumbHeight,
+      maxScrollTop,
+    };
+  }
+
+  private renderScrollLine(contentLine: string, width: number, rowOffset: number): string {
+    const geometry = this.scrollbarGeometry;
+    if (geometry === undefined) return contentLine;
+    const contentWidth = width > 1 ? width - 1 : 1;
+    const fitted = padLineToWidth(truncateToWidth(contentLine, contentWidth), contentWidth);
+    const thumbOffset = geometry.thumbTop - geometry.trackTop;
+    const isThumb = rowOffset >= thumbOffset && rowOffset < thumbOffset + geometry.thumbHeight;
+    const glyph = isThumb
+      ? this.scrollView.scrollbarThumbStyle(this.scrollView.isScrollbarActive ? "█" : "┃")
+      : this.scrollView.scrollbarTrackStyle("│");
+    return width === 1 ? glyph : `${fitted}${glyph}`;
   }
 
   private readQueuedMessages(): QueuedViewerMessage[] {
@@ -657,22 +712,12 @@ export class SessionViewer implements Component {
     if (this.scrollView.viewportHeight > 0) this.scrollView.scrollToStart();
   }
 
-  /** Route wheel input with the same public layout hit-testing used by pi-tui.
-   * The full-viewport layout origin is terminal (0, 0).
-   */
+  /** Route wheel events to the transcript viewport when one is currently laid out. */
   private handleWheel(data: string): boolean {
     const event = this.parseWheel(data);
     if (event === undefined) return false;
-    const frame = this.layoutFrame;
-    if (frame !== undefined && this.scrollView.viewportHeight > 0) {
-      let remaining = event.direction;
-      const seen = new Set<ScrollView>();
-      for (const scrollView of getScrollViewsAt(frame, event.x, event.y)) {
-        seen.add(scrollView);
-        remaining = scrollView.scrollBy(remaining);
-        if (remaining === 0 || scrollView.overscroll === "contain") break;
-      }
-      if (remaining !== 0 && !seen.has(this.scrollView)) this.scrollView.scrollBy(remaining);
+    if (this.scrollRect !== undefined && this.scrollView.viewportHeight > 0) {
+      this.scrollView.scrollBy(event.direction);
     }
     this.opts.tui?.requestRender();
     return true;
